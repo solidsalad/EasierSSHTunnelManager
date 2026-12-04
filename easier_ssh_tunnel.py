@@ -725,6 +725,34 @@ DESKTOP_TERMINALS = {
 }
 
 
+MOUNT_ROOT = Path.home() / 'mnt'
+
+
+def mount_point(config, as_user=None):
+    """Local folder where the files of a tunnel's host get mounted; a mount as another user gets its own folder"""
+    name = re.sub(r'[^A-Za-z0-9._-]+', '-', config.get('name') or config.get('ssh_host') or '').strip('-.')
+    if as_user:
+        name = f"{name or 'host'}-as-{re.sub(r'[^A-Za-z0-9._-]+', '-', as_user)}"
+    return MOUNT_ROOT / (name or 'host')
+
+
+# Where distributions put the sftp server; the first that exists runs as the other user
+SFTP_SERVERS = ('/usr/libexec/openssh/sftp-server', '/usr/lib/openssh/sftp-server', '/usr/lib/ssh/sftp-server',
+                '/usr/lib/sftp-server')
+
+
+def sudo_sftp_command(as_user, with_password):
+    """Remote command that runs the sftp server as another user through sudo.
+
+    With with_password, sudo reads the password as the first line of stdin (-S, no prompt), so the app can send it
+    through ssh; the sftp protocol follows on the same stdin. Without, sudo must not ask (-n).
+    """
+    find_server = ('for p in ' + ' '.join(SFTP_SERVERS) + '; do [ -x "$p" ] && exec "$p"; done; '
+                   'echo "no sftp-server found" >&2; exit 127')
+    auth = "-S -p ''" if with_password else '-n'
+    return f"sudo {auth} -u {shlex.quote(as_user)} sh -c {shlex.quote(find_server)}"
+
+
 def terminal_command():
     """Command prefix that runs a program in the default terminal"""
     env_terminal = os.environ.get('TERMINAL', '').strip()
@@ -2897,6 +2925,8 @@ class EasySSHTunnelApp(Gtk.Window):
         super().__init__(title=APP_NAME)
         self.set_default_size(1100, 420)
         self.set_border_width(10)
+        # mount folder -> the user its files are opened as, for mounts made as another user
+        self._mount_users = {}
 
         # Set window properties for taskbar appearance
         # Note: set_wmclass is deprecated in GTK3 but may still be useful for some window managers
@@ -2986,6 +3016,8 @@ class EasySSHTunnelApp(Gtk.Window):
             None,
             ("Terminal", "utilities-terminal-symbolic", "toolbar-button-neutral", self.on_open_terminal,
              "Open an ssh session to this host in the default terminal"),
+            ("Mount", "folder-remote-symbolic", "toolbar-button-neutral", self.on_mount_remote,
+             "Mount this host's files (from /) under ~/mnt with sshfs, to open them like local folders"),
             None,
             ("Settings", "emblem-system-symbolic", "toolbar-button-neutral", self.on_open_settings,
              "Import, export, ZeroOmega and site history"),
@@ -3034,7 +3066,7 @@ class EasySSHTunnelApp(Gtk.Window):
         self.tunnel_view.get_style_context().add_class("tunnel-list")
         self.tunnel_view.connect("row-activated", self.on_row_activated)
         self.tunnel_view.connect("button-press-event", self.on_list_button_press)
-        # Terminal and Duplicate need a selected tunnel
+        # Terminal, Mount and Duplicate need a selected tunnel
         self.tunnel_view.get_selection().connect("changed", self.on_selection_changed)
         self.toolbar_buttons["Terminal"].set_sensitive(False)
         for name in self.SELECTION_BUTTONS:
@@ -3648,7 +3680,7 @@ class EasySSHTunnelApp(Gtk.Window):
         self.auto_scan()
 
     # Toolbar buttons that act on the selected tunnel
-    SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal")
+    SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
 
     def on_selection_changed(self, selection):
         selected = self._selected_config()
@@ -4227,6 +4259,255 @@ class EasySSHTunnelApp(Gtk.Window):
         except OSError as e:
             self.show_error(f"Could not open terminal: {e}")
 
+    # Choices in the dialog of a mounted host
+    MOUNT_OPEN_CODE, MOUNT_OPEN_FOLDER, MOUNT_UNMOUNT = 1, 2, 3
+
+    def on_mount_remote(self, widget):
+        """Mount the files of the tunnel's host (from /) under ~/mnt with sshfs, as the ssh user or as another user
+        through sudo; when mounted, offer to open or unmount"""
+        config = self._selected_config()
+        if not config:
+            return
+        point = mount_point(config)
+        if os.path.ismount(point):
+            self.ask_mounted(config, point)
+            return
+        if not shutil.which('sshfs'):
+            self.show_error("sshfs is not installed.\nInstall it with: sudo apt install sshfs")
+            return
+        as_user = self.ask_mount_user(config)
+        if as_user is None:
+            return
+        if as_user:
+            self.mount_as_user(config, as_user)
+            return
+        user = config.get('ssh_user')
+        dest = f"{user}@{config['ssh_host']}" if user else config['ssh_host']
+        # BatchMode: fail instead of waiting for a password nobody can type here
+        cmd = ['sshfs', f"{dest}:/", str(point), '-o',
+               'reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,BatchMode=yes']
+        if config.get('ssh_port'):
+            cmd += ['-p', str(config['ssh_port'])]
+        self.show_message(f"Mounting {dest}:/ at {point} ...")
+
+        def work():
+            try:
+                point.mkdir(parents=True, exist_ok=True)
+                result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
+                error = (result.stderr.strip() or f"sshfs exited with {result.returncode}") if result.returncode else None
+            except (OSError, subprocess.TimeoutExpired) as e:
+                error = str(e)
+            GLib.idle_add(lambda: self._mount_finished(config, point, dest, error) and False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def ask_mount_user(self, config):
+        """Ask as whom to mount: '' for the ssh user, a user name to mount as that user through sudo, None to cancel"""
+        host = config.get('ssh_host', '')
+        dialog = Gtk.MessageDialog(parent=self._top_window(), flags=0, message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE, text=f"Mount {host}")
+        dialog.format_secondary_text(
+            "Leave the user empty to mount as your ssh user.\n"
+            "With a user name, the files are opened as that user through sudo on the host; "
+            "your ssh user needs sudo rights there, and the app asks for your sudo password when sudo wants one.")
+        entry = Gtk.Entry(placeholder_text="remote user (empty: your ssh user)")
+        entry.set_activates_default(True)
+        dialog.get_content_area().pack_start(entry, False, False, 6)
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Mount", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.show_all()
+        response = dialog.run()
+        as_user = entry.get_text().strip()
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return None
+        if as_user and not re.fullmatch(r'[A-Za-z0-9._-]+', as_user):
+            self.show_error(f"'{as_user}' is not a user name")
+            return None
+        return as_user
+
+    def ask_sudo_password(self, config, as_user):
+        """The sudo password of the ssh user on the host, None when cancelled; it is only kept for the mount"""
+        dialog = Gtk.MessageDialog(parent=self._top_window(), flags=0, message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE, text=f"sudo password on {config.get('ssh_host', '')}")
+        dialog.format_secondary_text(f"sudo asks for your password to open the files as {as_user}. "
+                                     "It goes to sudo on the host through the ssh connection.")
+        entry = Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
+        entry.set_activates_default(True)
+        dialog.get_content_area().pack_start(entry, False, False, 6)
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Mount", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.show_all()
+        response = dialog.run()
+        password = entry.get_text()
+        dialog.destroy()
+        return password if response == Gtk.ResponseType.OK else None
+
+    def _ssh_base(self, config):
+        """ssh to the tunnel's host without a terminal, failing instead of asking for a password"""
+        cmd = ['ssh', '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3']
+        if config.get('ssh_port'):
+            cmd += ['-p', str(config['ssh_port'])]
+        user = config.get('ssh_user')
+        return cmd + [f"{user}@{config['ssh_host']}" if user else config['ssh_host']]
+
+    def mount_as_user(self, config, as_user):
+        """Mount the host's files as another user: ssh runs the sftp server through sudo -u, sshfs talks to it over
+        the ssh connection (sshfs -o passive). Asks for the sudo password when sudo wants one."""
+        point = mount_point(config, as_user)
+        if os.path.ismount(point):
+            self.ask_mounted(config, point, as_user)
+            return
+        base = self._ssh_base(config)
+        self.show_message(f"Checking sudo for {as_user} on {config.get('ssh_host', '')} ...")
+
+        def probe():
+            try:
+                result = subprocess.run(base + [f"sudo -n -u {shlex.quote(as_user)} true"], stdin=subprocess.DEVNULL,
+                                        capture_output=True, text=True, timeout=30)
+                needs = result.returncode != 0 and 'password' in result.stderr.lower()
+                error = None if (result.returncode == 0 or needs) else (result.stderr.strip() or f"ssh exited with {result.returncode}")
+            except (OSError, subprocess.TimeoutExpired) as e:
+                needs, error = False, str(e)
+            GLib.idle_add(lambda: self._mount_as_probed(config, as_user, point, base, needs, error) and False)
+        threading.Thread(target=probe, daemon=True).start()
+
+    def _mount_as_probed(self, config, as_user, point, base, needs_password, error):
+        if error:
+            self.show_message("Mount failed")
+            self.show_error(f"sudo -u {as_user} does not work on {config.get('ssh_host', '')}\n\n{error}")
+            return
+        password = None
+        if needs_password:
+            password = self.ask_sudo_password(config, as_user)
+            if password is None:
+                self.show_message("Mount cancelled")
+                return
+        self.show_message(f"Mounting {config.get('ssh_host', '')}:/ as {as_user} at {point} ...")
+        threading.Thread(target=self._mount_as_work, args=(config, as_user, point, base, password), daemon=True).start()
+
+    def _mount_as_work(self, config, as_user, point, base, password):
+        dest = f"{as_user} on {config.get('ssh_host', '')}"
+        error = None
+        try:
+            if password is not None:
+                # sudo -S reads the first line of stdin; a wrong password must not reach the mount below
+                check = subprocess.run(base + [f"sudo -S -p '' -u {shlex.quote(as_user)} true"], input=password + "\n",
+                                       capture_output=True, text=True, timeout=30)
+                if check.returncode:
+                    raise RuntimeError("sudo refused: wrong password, or no sudo rights for this user\n\n"
+                                       + check.stderr.strip())
+            point.mkdir(parents=True, exist_ok=True)
+            ssh = subprocess.Popen(base + [sudo_sftp_command(as_user, password is not None)], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            if password is not None:
+                ssh.stdin.write((password + "\n").encode())
+                ssh.stdin.flush()
+            password = None
+            sshfs = subprocess.Popen(['sshfs', '-f', '-o', 'passive', '-o', f'fsname={as_user}@{config.get("ssh_host", "")}',
+                                      ':/', str(point)], stdin=ssh.stdout, stdout=ssh.stdin, stderr=subprocess.PIPE,
+                                     start_new_session=True)
+            # sshfs and ssh now talk to each other; the app keeps no end of their pipes
+            ssh.stdin.close()
+            ssh.stdout.close()
+            deadline = time.monotonic() + 20
+            while not os.path.ismount(point):
+                if sshfs.poll() is not None or ssh.poll() is not None or time.monotonic() > deadline:
+                    for proc in (sshfs, ssh):
+                        if proc.poll() is None:
+                            proc.terminate()
+                    details = [s for s in ((sshfs.stderr.read() or b'').decode(errors='replace').strip(),
+                                           (ssh.stderr.read() or b'').decode(errors='replace').strip()) if s]
+                    raise RuntimeError("\n".join(details) or "the mount did not appear within 20 s")
+                time.sleep(0.2)
+            self._mount_users[str(point)] = as_user
+            # nobody reads their stderr any more; do not let a full pipe block them
+            for proc in (sshfs, ssh):
+                threading.Thread(target=proc.stderr.read, daemon=True).start()
+        except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
+            error = str(e)
+        GLib.idle_add(lambda: self._mount_finished(config, point, dest, error, as_user) and False)
+
+    def _mount_finished(self, config, point, dest, error, as_user=None):
+        if error:
+            self.show_message("Mount failed")
+            self.show_error(f"Could not mount {dest}:/ at {point}\n\n{error}")
+            return
+        self.show_message(f"Mounted {dest}:/ at {point}")
+        self.ask_mounted(config, point, as_user)
+
+    def ask_mounted(self, config, point, as_user=None):
+        """For a mounted host: open it in VS Code or the file manager, or unmount it"""
+        home = self._remote_home(config, point, as_user or self._mount_users.get(str(point)))
+        dialog = Gtk.MessageDialog(parent=self._top_window(), flags=0, message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"'{config.get('name', '')}' is mounted")
+        who = as_user or self._mount_users.get(str(point))
+        dialog.format_secondary_text(
+            f"The files of {config.get('ssh_host', '')}, from /, are at {point}"
+            + (f", opened as {who}" if who else "") + f".\nOpen in VS Code opens {home}"
+            + (", Open folder too." if who else "."))
+        dialog.add_buttons("Unmount", self.MOUNT_UNMOUNT, "Open folder", self.MOUNT_OPEN_FOLDER)
+        if shutil.which('code'):
+            dialog.add_button("Open in VS Code", self.MOUNT_OPEN_CODE)
+        dialog.add_button(Gtk.STOCK_CLOSE, Gtk.ResponseType.CLOSE)
+        response = dialog.run()
+        dialog.destroy()
+        if response == self.MOUNT_UNMOUNT:
+            self.unmount_remote(point)
+        elif response in (self.MOUNT_OPEN_FOLDER, self.MOUNT_OPEN_CODE):
+            # a mount as another user opens at that user's folder; a mount as the ssh user at /
+            folder = home if who else point
+            cmd = ['code', str(home)] if response == self.MOUNT_OPEN_CODE else ['xdg-open', str(folder)]
+            try:
+                launcher = subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                threading.Thread(target=launcher.wait, daemon=True).start()
+                self.show_message(f"Opened {cmd[-1]}")
+            except OSError as e:
+                self.show_error(f"Could not run {cmd[0]}: {e}")
+
+    def _remote_home(self, config, point, as_user=None):
+        """The home of the user the files are opened as, inside the mount; the mount itself when that is not under /home"""
+        user = as_user or config.get('ssh_user')
+        if not user:
+            try:
+                resolved = subprocess.run(['ssh', '-G', config['ssh_host']], capture_output=True, text=True,
+                                          timeout=5).stdout
+                user = next((line.split(None, 1)[1] for line in resolved.splitlines()
+                             if line.startswith('user ')), None)
+            except (OSError, subprocess.TimeoutExpired):
+                user = None
+        home = point / 'home' / user if user else None
+        return home if home and home.is_dir() else point
+
+    def unmount_remote(self, point):
+        """Unmount a host mounted by on_mount_remote"""
+        tool = shutil.which('fusermount3') or shutil.which('fusermount')
+        if not tool:
+            self.show_error("fusermount is not installed, cannot unmount")
+            return
+        try:
+            result = subprocess.run([tool, '-u', str(point)], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self.show_error(f"Could not unmount {point}: {e}")
+            return
+        if result.returncode and 'busy' in result.stderr.lower():
+            # a file manager or indexer that looked into the mount keeps it busy: detach it now, it closes when they let go
+            try:
+                result = subprocess.run([tool, '-uz', str(point)], capture_output=True, text=True, timeout=20)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                self.show_error(f"Could not unmount {point}: {e}")
+                return
+            if not result.returncode:
+                self._mount_users.pop(str(point), None)
+                self.show_message(f"Unmounted {point} (it was in use: detached, it closes when the last program lets go)")
+                return
+        if result.returncode:
+            self.show_error(f"Could not unmount {point}\n\n{result.stderr.strip()}")
+        else:
+            self._mount_users.pop(str(point), None)
+            self.show_message(f"Unmounted {point}")
+
     def on_scan(self, widget):
         """List tunnels opened outside this app and offer to add them"""
         found = self.tunnel_manager.scanner.external_tunnels(self.tunnel_manager.own_pids())
@@ -4733,6 +5014,22 @@ class SSHTunnelIndicator:
         separator.show()
         self.menu.append(separator)
 
+        # The tray reports a click on a row without the mouse button, so a right click on a tunnel
+        # cannot open its terminal: every button toggles. The ssh sessions get their own submenu.
+        if self.tunnels_config:
+            terminal_item = Gtk.MenuItem(label="Open terminal")
+            terminal_menu = Gtk.Menu()
+            for config in self.tunnels_config:
+                entry = Gtk.ImageMenuItem(label=config.get('name', 'Unknown'))
+                entry.set_image(Gtk.Image.new_from_pixbuf(color_dot_pixbuf(config.get('color'))))
+                entry.set_always_show_image(True)
+                entry.connect("activate", self.open_terminal, config)
+                terminal_menu.append(entry)
+            terminal_menu.show_all()
+            terminal_item.set_submenu(terminal_menu)
+            terminal_item.show()
+            self.menu.append(terminal_item)
+
         # One item for both: Stop all while any tunnel of this app runs, else Start all
         self.all_item = None
         if self.tunnels_config:
@@ -4846,6 +5143,10 @@ class SSHTunnelIndicator:
         self.tunnel_manager.scanner._stamp = 0.0
         self.window.update_status()
         self.update_menu_status()
+
+    def open_terminal(self, widget, config):
+        """Open an ssh session to the tunnel's host in the default terminal; the tunnel stays as it is"""
+        self.window.open_ssh_session(config)
 
     def show_main_window(self, widget=None):
         """Show the main configuration window"""

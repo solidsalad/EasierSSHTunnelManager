@@ -74,6 +74,7 @@
   - Icon appears in the top bar (system tray)
   - Left-click: Quick menu showing all tunnels with status indicators
   - Click on tunnel name to toggle it on/off
+  - "Open terminal" submenu: an ssh session to a tunnel's host in the default terminal
   - Each tunnel shows its status (🟢 running, 🟡 connecting, 🔴 stopped, 🟠 external, ⚪ offline) and local port
   - One item to start all tunnels, or stop all when any runs
   - A desktop notification when a tunnel stops unexpectedly
@@ -203,10 +204,11 @@ The application will start minimized to the system tray. Look for the network ic
    - 🟠 = external, the port is held by an ssh process outside the app
    - 🔴 = stopped, the tunnel was switched on but the connection went down
    - ⚪ = offline, the tunnel is switched off
-3. **Click on a tunnel name** to toggle it on/off
-4. **Click "Start all"** to start every tunnel; while any runs it reads **"Stop all"**
-5. **Click "Manage Tunnels..."** to open the full configuration window
-6. **Click "Quit"** to exit the application
+3. **Click on a tunnel name** to toggle it on/off. Left and right click do the same: the tray reports a click without the mouse button.
+4. **Open "Open terminal"** and click a tunnel to run `ssh [user@]host` in the default terminal. The tunnel stays as it is.
+5. **Click "Start all"** to start every tunnel; while any runs it reads **"Stop all"**
+6. **Click "Manage Tunnels..."** to open the full configuration window
+7. **Click "Quit"** to exit the application
 
 ### Managing Tunnels
 
@@ -221,6 +223,7 @@ The application will start minimized to the system tray. Look for the network ic
    - **Stop** - Deactivate a tunnel; on a stopped tunnel this clears it to offline
    - **Settings** - Import / export, ZeroOmega export and site tracking, see [Settings](#settings-1)
    - **Terminal** - Open `ssh [user@]host` in the default terminal (`x-terminal-emulator`). Greyed out until a tunnel is selected. When the tunnel is not open, a dialog offers **Start tunnel**, **Open SSH session** or **Both**; the ssh session alone does not open the tunnel's port.
+   - **Mount** - Mount the selected host's files, from `/`, at `~/mnt/<tunnel name>` with `sshfs`, so a remote folder opens like a local one. When it is mounted, the button offers **Open in VS Code** (the ssh user's home), **Open folder** and **Unmount**. Needs `sshfs` (`sudo apt install sshfs`) and a login without a password prompt (key or agent). Mount asks for a remote user first: leave it empty to mount as your ssh user, or name another user (e.g. a colleague's account) to open the files as that user through `sudo -u` on the host, at `~/mnt/<tunnel name>-as-<user>`: the ssh login stays your own user, only the files are opened as the other user. Open folder and Open in VS Code then go straight to that user's home. Your ssh user needs sudo rights there; when sudo wants a password, the app asks for it and sends it to sudo through the ssh connection, it is not stored. A mount that is still in use when you unmount it (a file manager looked into it) is detached and closes when the last program lets go.
 3. The switch at the start of each row shows whether the tunnel's port is open and follows the connection: it turns off when ssh exits.
    Only the switch turns a tunnel on or off. Clicking the row that is already selected opens Edit.
 4. **Quit** (tray menu, or closing the window with `--no-indicator`) stops every tunnel the app started. When tunnels are running, the app asks first.
