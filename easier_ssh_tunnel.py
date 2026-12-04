@@ -3570,7 +3570,18 @@ class EasySSHTunnelApp(Gtk.Window):
             self.show_error("Please select a tunnel to remove")
             return
         tunnel_id = config.get('id')
-        if self.tunnel_manager.is_running(tunnel_id):
+        running = self.tunnel_manager.is_running(tunnel_id)
+        ask = Gtk.MessageDialog(parent=self._top_window(), flags=0, message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE, text=f"Remove tunnel '{config.get('name', '')}'?")
+        ask.format_secondary_text(("The tunnel is running and is stopped first. " if running else "")
+                                  + "Its settings are deleted; this cannot be undone.")
+        ask.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Remove", Gtk.ResponseType.OK)
+        ask.set_default_response(Gtk.ResponseType.CANCEL)
+        answer = ask.run()
+        ask.destroy()
+        if answer != Gtk.ResponseType.OK:
+            return
+        if running:
             self.tunnel_manager.stop_tunnel(tunnel_id)
         self.tunnels_config = [c for c in self.tunnels_config if c.get('id') != tunnel_id]
         self._tunnels_changed()

@@ -217,7 +217,7 @@ The application will start minimized to the system tray. Look for the network ic
    - **Add** - Create a new tunnel configuration
    - **Edit** - Modify an existing tunnel
    - **Duplicate** - Open Add prefilled with the selected tunnel, the next free local port and a neighbouring shade of its color
-   - **Remove** - Delete a tunnel configuration
+   - **Remove** - Delete a tunnel configuration, after an "are you sure" (Cancel is the default)
    - **Start all** / **Stop all** - Start every tunnel that is not open, or stop every tunnel started by the app
    - **Start** - Activate a tunnel
    - **Stop** - Deactivate a tunnel; on a stopped tunnel this clears it to offline
