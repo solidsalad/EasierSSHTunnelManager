@@ -2927,6 +2927,8 @@ class EasySSHTunnelApp(Gtk.Window):
         self.set_border_width(10)
         # mount folder -> the user its files are opened as, for mounts made as another user
         self._mount_users = {}
+        # mount folder being mounted -> the mount to close once it is up (Change user)
+        self._replace_after = {}
 
         # Set window properties for taskbar appearance
         # Note: set_wmclass is deprecated in GTK3 but may still be useful for some window managers
@@ -4365,12 +4367,14 @@ class EasySSHTunnelApp(Gtk.Window):
         user = config.get('ssh_user')
         return cmd + [f"{user}@{config['ssh_host']}" if user else config['ssh_host']]
 
-    def mount_as_user(self, config, as_user):
+    def mount_as_user(self, config, as_user, replace=None):
         """Mount the host's files as another user: ssh runs the sftp server through sudo -u, sshfs talks to it over
-        the ssh connection (sshfs -o passive). Asks for the sudo password when sudo wants one."""
+        the ssh connection (sshfs -o passive). Asks for the sudo password when sudo wants one. replace: a mount to
+        close once this one is up (Change user); it stays when this one fails."""
         point = mount_point(config, as_user)
+        self._replace_after[str(point)] = replace if replace and str(replace) != str(point) else None
         if os.path.ismount(point):
-            self.ask_mounted(config, point, as_user)
+            self._mount_finished(config, point, f"{as_user} on {config.get('ssh_host', '')}", None, as_user)
             return
         base = self._ssh_base(config)
         self.show_message(f"Checking sudo for {as_user} on {config.get('ssh_host', '')} ...")
@@ -4390,11 +4394,13 @@ class EasySSHTunnelApp(Gtk.Window):
         if error:
             self.show_message("Mount failed")
             self.show_error(f"sudo -u {as_user} does not work on {config.get('ssh_host', '')}\n\n{error}")
+            self._replace_after.pop(str(point), None)
             return
         password = None
         if needs_password:
             password = self.ask_sudo_password(config, as_user)
             if password is None:
+                self._replace_after.pop(str(point), None)
                 self.show_message("Mount cancelled")
                 return
         if password is None:
@@ -4423,10 +4429,12 @@ class EasySSHTunnelApp(Gtk.Window):
         if error:
             self.show_message("Mount failed")
             self.show_error(f"sudo -u {as_user} refused on {config.get('ssh_host', '')}\n\n{error}")
+            self._replace_after.pop(str(point), None)
             return
         if wrong:
             password = self.ask_sudo_password(config, as_user, retry=True)
             if password is None:
+                self._replace_after.pop(str(point), None)
                 self.show_message("Mount cancelled")
                 return
             self._check_sudo_password(config, as_user, point, base, password)
@@ -4473,19 +4481,24 @@ class EasySSHTunnelApp(Gtk.Window):
         GLib.idle_add(lambda: self._mount_finished(config, point, dest, error, as_user) and False)
 
     def _mount_finished(self, config, point, dest, error, as_user=None):
+        replace = self._replace_after.pop(str(point), None)
         if error:
             self.show_message("Mount failed")
-            self.show_error(f"Could not mount {dest}:/ at {point}\n\n{error}")
+            self.show_error(f"Could not mount {dest}:/ at {point}\n\n{error}"
+                            + (f"\n\n{replace} stays mounted." if replace else ""))
             return
+        if replace and os.path.ismount(replace):
+            self.unmount_remote(replace)
         self.show_message(f"Mounted {dest}:/ at {point}")
         self.ask_mounted(config, point, as_user)
 
     def ask_mounted(self, config, point, as_user=None):
         """For a mounted host: open it in VS Code or the file manager, or unmount it"""
         home = self._remote_home(config, point, as_user or self._mount_users.get(str(point)))
+        user = as_user or self._mount_users.get(str(point)) or self._ssh_login_user(config)
         dialog = Gtk.MessageDialog(parent=self._top_window(), flags=0, message_type=Gtk.MessageType.INFO,
             buttons=Gtk.ButtonsType.NONE,
-            text=f"'{config.get('name', '')}' is mounted")
+            text=f"'{config.get('name', '')}' is mounted" + (f" for {user}" if user else ""))
         who = as_user or self._mount_users.get(str(point))
         dialog.format_secondary_text(
             f"The files of {config.get('ssh_host', '')}, from /, are at {point}"
@@ -4503,7 +4516,7 @@ class EasySSHTunnelApp(Gtk.Window):
             # a second mount, as that user, next to this one; errors (sudo refused, wrong password) show in a dialog
             other = self.ask_mount_user(config, change=True)
             if other:
-                self.mount_as_user(config, other)
+                self.mount_as_user(config, other, replace=point)
         elif response in (self.MOUNT_OPEN_FOLDER, self.MOUNT_OPEN_CODE):
             # a mount as another user opens at that user's folder; a mount as the ssh user at /
             folder = home if who else point
