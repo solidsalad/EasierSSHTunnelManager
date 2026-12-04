@@ -4260,7 +4260,7 @@ class EasySSHTunnelApp(Gtk.Window):
             self.show_error(f"Could not open terminal: {e}")
 
     # Choices in the dialog of a mounted host
-    MOUNT_OPEN_CODE, MOUNT_OPEN_FOLDER, MOUNT_UNMOUNT = 1, 2, 3
+    MOUNT_OPEN_CODE, MOUNT_OPEN_FOLDER, MOUNT_UNMOUNT, MOUNT_CHANGE_USER = 1, 2, 3, 4
 
     def on_mount_remote(self, widget):
         """Mount the files of the tunnel's host (from /) under ~/mnt with sshfs, as the ssh user or as another user
@@ -4300,16 +4300,18 @@ class EasySSHTunnelApp(Gtk.Window):
             GLib.idle_add(lambda: self._mount_finished(config, point, dest, error) and False)
         threading.Thread(target=work, daemon=True).start()
 
-    def ask_mount_user(self, config):
-        """Ask as whom to mount: '' for the ssh user, a user name to mount as that user through sudo, None to cancel"""
+    def ask_mount_user(self, config, change=False):
+        """Ask as whom to mount: '' for the ssh user, a user name to mount as that user through sudo, None to cancel.
+        With change, a user name is required (Change user on a mounted host)."""
         host = config.get('ssh_host', '')
         dialog = Gtk.MessageDialog(parent=self._top_window(), flags=0, message_type=Gtk.MessageType.QUESTION,
-            buttons=Gtk.ButtonsType.NONE, text=f"Mount {host}")
+            buttons=Gtk.ButtonsType.NONE, text=f"Open the files of {host} as another user" if change else f"Mount {host}")
         dialog.format_secondary_text(
-            "Leave the user empty to mount as your ssh user.\n"
-            "With a user name, the files are opened as that user through sudo on the host; "
-            "your ssh user needs sudo rights there, and the app asks for your sudo password when sudo wants one.")
-        entry = Gtk.Entry(placeholder_text="remote user (empty: your ssh user)")
+            ("" if change else "Leave the user empty to mount as your ssh user.\n")
+            + "With a user name, you log in as your own ssh user and the files are opened as that user through sudo "
+              "on the host; your ssh user needs sudo rights there, and the app asks for your sudo password when sudo "
+              "wants one.")
+        entry = Gtk.Entry(placeholder_text="remote user" if change else "remote user (empty: your ssh user)")
         entry.set_activates_default(True)
         dialog.get_content_area().pack_start(entry, False, False, 6)
         dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Mount", Gtk.ResponseType.OK)
@@ -4318,7 +4320,7 @@ class EasySSHTunnelApp(Gtk.Window):
         response = dialog.run()
         as_user = entry.get_text().strip()
         dialog.destroy()
-        if response != Gtk.ResponseType.OK:
+        if response != Gtk.ResponseType.OK or (change and not as_user):
             return None
         if as_user and not re.fullmatch(r'[A-Za-z0-9._-]+', as_user):
             self.show_error(f"'{as_user}' is not a user name")
@@ -4446,7 +4448,7 @@ class EasySSHTunnelApp(Gtk.Window):
             f"The files of {config.get('ssh_host', '')}, from /, are at {point}"
             + (f", opened as {who}" if who else "") + f".\nOpen in VS Code opens {home}"
             + (", Open folder too." if who else "."))
-        dialog.add_buttons("Unmount", self.MOUNT_UNMOUNT, "Open folder", self.MOUNT_OPEN_FOLDER)
+        dialog.add_buttons("Unmount", self.MOUNT_UNMOUNT, "Change user", self.MOUNT_CHANGE_USER, "Open folder", self.MOUNT_OPEN_FOLDER)
         if shutil.which('code'):
             dialog.add_button("Open in VS Code", self.MOUNT_OPEN_CODE)
         dialog.add_button(Gtk.STOCK_CLOSE, Gtk.ResponseType.CLOSE)
@@ -4454,6 +4456,11 @@ class EasySSHTunnelApp(Gtk.Window):
         dialog.destroy()
         if response == self.MOUNT_UNMOUNT:
             self.unmount_remote(point)
+        elif response == self.MOUNT_CHANGE_USER:
+            # a second mount, as that user, next to this one; errors (sudo refused, wrong password) show in a dialog
+            other = self.ask_mount_user(config, change=True)
+            if other:
+                self.mount_as_user(config, other)
         elif response in (self.MOUNT_OPEN_FOLDER, self.MOUNT_OPEN_CODE):
             # a mount as another user opens at that user's folder; a mount as the ssh user at /
             folder = home if who else point
