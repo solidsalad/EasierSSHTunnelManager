@@ -4338,12 +4338,14 @@ class EasySSHTunnelApp(Gtk.Window):
             return None
         return as_user
 
-    def ask_sudo_password(self, config, as_user):
+    def ask_sudo_password(self, config, as_user, retry=False):
         """The sudo password of the ssh user on the host, None when cancelled; it is only kept for the mount"""
-        dialog = Gtk.MessageDialog(parent=self._top_window(), flags=0, message_type=Gtk.MessageType.QUESTION,
+        dialog = Gtk.MessageDialog(parent=self._top_window(), flags=0,
+            message_type=Gtk.MessageType.WARNING if retry else Gtk.MessageType.QUESTION,
             buttons=Gtk.ButtonsType.NONE, text=f"sudo password on {config.get('ssh_host', '')}")
-        dialog.format_secondary_text(f"sudo asks for your password to open the files as {as_user}. "
-                                     "It goes to sudo on the host through the ssh connection.")
+        dialog.format_secondary_text(("Sorry, try again.\n" if retry else "")
+                                     + f"sudo asks for your password to open the files as {as_user}. "
+                                       "It goes to sudo on the host through the ssh connection.")
         entry = Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
         entry.set_activates_default(True)
         dialog.get_content_area().pack_start(entry, False, False, 6)
@@ -4395,6 +4397,43 @@ class EasySSHTunnelApp(Gtk.Window):
             if password is None:
                 self.show_message("Mount cancelled")
                 return
+        if password is None:
+            self._start_mount_as(config, as_user, point, base, None)
+            return
+        self._check_sudo_password(config, as_user, point, base, password)
+
+    def _check_sudo_password(self, config, as_user, point, base, password):
+        """Try the password with sudo first (a wrong one must not reach the mount); ask again while sudo says it is
+        wrong, like sudo in a terminal, until the host refuses (a lockout) or the user cancels"""
+        self.show_message(f"Checking the sudo password on {config.get('ssh_host', '')} ...")
+
+        def work():
+            try:
+                check = subprocess.run(base + [f"sudo -S -p '' -u {shlex.quote(as_user)} true"], input=password + "\n",
+                                       capture_output=True, text=True, timeout=30)
+                text = check.stderr.strip()
+                wrong = check.returncode != 0 and ('incorrect password' in text.lower() or 'try again' in text.lower())
+                error = None if (check.returncode == 0 or wrong) else (text or f"sudo exited with {check.returncode}")
+            except (OSError, subprocess.TimeoutExpired) as e:
+                wrong, error = False, str(e)
+            GLib.idle_add(lambda: self._sudo_checked(config, as_user, point, base, password, wrong, error) and False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _sudo_checked(self, config, as_user, point, base, password, wrong, error):
+        if error:
+            self.show_message("Mount failed")
+            self.show_error(f"sudo -u {as_user} refused on {config.get('ssh_host', '')}\n\n{error}")
+            return
+        if wrong:
+            password = self.ask_sudo_password(config, as_user, retry=True)
+            if password is None:
+                self.show_message("Mount cancelled")
+                return
+            self._check_sudo_password(config, as_user, point, base, password)
+            return
+        self._start_mount_as(config, as_user, point, base, password)
+
+    def _start_mount_as(self, config, as_user, point, base, password):
         self.show_message(f"Mounting {config.get('ssh_host', '')}:/ as {as_user} at {point} ...")
         threading.Thread(target=self._mount_as_work, args=(config, as_user, point, base, password), daemon=True).start()
 
@@ -4402,13 +4441,6 @@ class EasySSHTunnelApp(Gtk.Window):
         dest = f"{as_user} on {config.get('ssh_host', '')}"
         error = None
         try:
-            if password is not None:
-                # sudo -S reads the first line of stdin; a wrong password must not reach the mount below
-                check = subprocess.run(base + [f"sudo -S -p '' -u {shlex.quote(as_user)} true"], input=password + "\n",
-                                       capture_output=True, text=True, timeout=30)
-                if check.returncode:
-                    raise RuntimeError("sudo refused: wrong password, or no sudo rights for this user\n\n"
-                                       + check.stderr.strip())
             point.mkdir(parents=True, exist_ok=True)
             ssh = subprocess.Popen(base + [sudo_sftp_command(as_user, password is not None)], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
