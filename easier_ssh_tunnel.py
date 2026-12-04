@@ -4342,10 +4342,10 @@ class EasySSHTunnelApp(Gtk.Window):
         """The sudo password of the ssh user on the host, None when cancelled; it is only kept for the mount"""
         dialog = Gtk.MessageDialog(parent=self._top_window(), flags=0,
             message_type=Gtk.MessageType.WARNING if retry else Gtk.MessageType.QUESTION,
-            buttons=Gtk.ButtonsType.NONE, text=f"sudo password on {config.get('ssh_host', '')}")
+            buttons=Gtk.ButtonsType.NONE, text=f"sudo password for {self._ssh_login_user(config) or 'your ssh user'}")
         dialog.format_secondary_text(("Sorry, try again.\n" if retry else "")
-                                     + f"sudo asks for your password to open the files as {as_user}. "
-                                       "It goes to sudo on the host through the ssh connection.")
+                                     + f"sudo on {config.get('ssh_host', '')} asks for your password to open the files as "
+                                       f"{as_user}. It goes to sudo on the host through the ssh connection.")
         entry = Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
         entry.set_activates_default(True)
         dialog.get_content_area().pack_start(entry, False, False, 6)
@@ -4516,17 +4516,20 @@ class EasySSHTunnelApp(Gtk.Window):
             except OSError as e:
                 self.show_error(f"Could not run {cmd[0]}: {e}")
 
+    def _ssh_login_user(self, config):
+        """The user ssh logs in as: the tunnel's ssh user, else what ~/.ssh/config gives for the host"""
+        if config.get('ssh_user'):
+            return config['ssh_user']
+        try:
+            resolved = subprocess.run(['ssh', '-G', config['ssh_host']], capture_output=True, text=True,
+                                      timeout=5).stdout
+            return next((line.split(None, 1)[1] for line in resolved.splitlines() if line.startswith('user ')), None)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
     def _remote_home(self, config, point, as_user=None):
         """The home of the user the files are opened as, inside the mount; the mount itself when that is not under /home"""
-        user = as_user or config.get('ssh_user')
-        if not user:
-            try:
-                resolved = subprocess.run(['ssh', '-G', config['ssh_host']], capture_output=True, text=True,
-                                          timeout=5).stdout
-                user = next((line.split(None, 1)[1] for line in resolved.splitlines()
-                             if line.startswith('user ')), None)
-            except (OSError, subprocess.TimeoutExpired):
-                user = None
+        user = as_user or self._ssh_login_user(config)
         home = point / 'home' / user if user else None
         return home if home and home.is_dir() else point
 
