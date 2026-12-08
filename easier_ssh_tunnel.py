@@ -1850,13 +1850,13 @@ def mark_pixbuf(mark, hex_color, size=16):
     return Gdk.pixbuf_get_from_surface(surface, 0, 0, size, size)
 
 
-# Info icon shades (disc, "i"): other rows, the selected or hovered row, the pointer on the icon
-INFO_ICON_SHADES = {'dim': ("#171a1d", "#2c323c"), 'normal': ("#303744", "#414a59"),
-                    'bright': ("#545f71", "#6a7790")}
+# Info icon shades (disc, "i") by (row selected, pointer on the icon)
+INFO_ICON_SHADES = {(False, False): ("#2c323c", "#414a59"), (False, True): ("#38404f", "#545f71"),
+                    (True, False): ("#414a59", "#545f71"), (True, True): ("#545f71", "#6a7790")}
 _INFO_ICONS = {}
 
 
-def info_icon_pixbuf(shade='normal', size=20):
+def info_icon_pixbuf(shade=(False, False), size=20):
     """Round "i" for the info column, in one of INFO_ICON_SHADES"""
     if shade in _INFO_ICONS:
         return _INFO_ICONS[shade]
@@ -3487,7 +3487,7 @@ class EasySSHTunnelApp(Gtk.Window):
         self.tunnel_view.set_has_tooltip(True)
         self.tunnel_view.connect("query-tooltip", self._on_query_tooltip)
 
-        # Info icon at the end of every row (lighter on the selected or hovered one): the tunnel's usage
+        # Info icon at the end of every row (lighter on the selected row and under the pointer): the tunnel's usage
         self._hover = (None, False)  # (row path string, pointer over the icon)
         renderer = Gtk.CellRendererPixbuf()
         renderer.set_padding(8, 0)
@@ -3917,9 +3917,7 @@ class EasySSHTunnelApp(Gtk.Window):
         path = model.get_path(treeiter)
         hover_path, on_icon = self._hover
         selected = self.tunnel_view.get_selection().path_is_selected(path)
-        hovered = hover_path == path.to_string()
-        shade = 'bright' if hovered and on_icon else 'normal' if selected or hovered else 'dim'
-        cell.set_property('pixbuf', info_icon_pixbuf(shade))
+        cell.set_property('pixbuf', info_icon_pixbuf((selected, on_icon and hover_path == path.to_string())))
 
     def _set_hover(self, path, on_icon):
         if (path, on_icon) != self._hover:
