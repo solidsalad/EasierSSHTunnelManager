@@ -3993,6 +3993,8 @@ class EasySSHTunnelApp(Gtk.Window):
     # Extra room beside a toolbar button's content, per side, at most: on top of the 4 px of
     # CSS padding this gives the 14 px of the full-size look
     TOOLBAR_EXTRA = 10
+    # ...and at least, before icons only: 7 px padding, half the full-size 14
+    TOOLBAR_MIN_EXTRA = 3
 
     def _toolbar_style(self, icons):
         """Icons only, or icons with labels (icon on the left, the label centered in the rest)"""
@@ -4137,15 +4139,15 @@ class EasySSHTunnelApp(Gtk.Window):
                          ("Remove", "Close and remove"))
 
     def _toolbar_sizes(self, icons):
-        """{button: (smallest, full size)}: smallest is its content with minimal padding; full
-        size adds TOOLBAR_EXTRA a side, with FULL_WIDTH_GROUPS as wide as their widest member"""
+        """{button: (smallest, full size)}: smallest is its content with TOOLBAR_MIN_EXTRA a side;
+        full size adds TOOLBAR_EXTRA a side, with FULL_WIDTH_GROUPS as wide as their widest member"""
         naturals = self._toolbar_naturals['icons' if icons else 'labels']
         full = {n: w + 2 * self.TOOLBAR_EXTRA for n, w in naturals.items()}
         for group in self.FULL_WIDTH_GROUPS:
             widest = max(full[n] for n in group)
             for n in group:
                 full[n] = widest
-        return {n: (naturals[n], full[n]) for n in naturals}
+        return {n: (naturals[n] + 2 * self.TOOLBAR_MIN_EXTRA, full[n]) for n in naturals}
 
     def _fit_to_screen(self):
         """Open as wide as the toolbar and 420 px tall, but never larger than the screen"""
