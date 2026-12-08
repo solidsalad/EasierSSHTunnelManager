@@ -405,6 +405,14 @@ class PortScanner:
     def __init__(self):
         self._cache = {}
         self._stamp = 0.0
+        self._probed = {}  # (port, pid) -> answers SOCKS; probed once, not on every scan
+
+    def is_socks(self, port, pid):
+        """socks_probe once per listening process: a probe is a connection into the tunnel"""
+        key = (port, pid)
+        if key not in self._probed:
+            self._probed[key] = socks_probe(port)
+        return self._probed[key]
 
     def listeners(self):
         """Return {port: {'pid': int, 'proc': str}}"""
@@ -426,6 +434,9 @@ class PortScanner:
                     found.setdefault(cols[3].rsplit(':', 1)[1], {'pid': 0, 'proc': '?'})
         self._cache = found
         self._stamp = time.monotonic()
+        # forget probes of processes that stopped listening
+        for key in [k for k in self._probed if found.get(k[0], {}).get('pid') != k[1]]:
+            del self._probed[key]
         return found
 
     @staticmethod
@@ -451,7 +462,7 @@ class PortScanner:
                 # Forward was added to a shared ControlMaster connection
                 entry.update(control_path=mux.group(1), host=mux.group(2),
                              ssh_port=mux.group(3), user=mux.group(4))
-                entry['type'] = 'dynamic' if socks_probe(port) else 'local'
+                entry['type'] = 'dynamic' if self.is_socks(port, info['pid']) else 'local'
             else:
                 parsed = parse_ssh_argv(argv)
                 entry.update(user=parsed['user'], host=parsed['host'], ssh_port=parsed['port'])
@@ -463,7 +474,7 @@ class PortScanner:
                         parts = spec.split(':')
                         entry.update(type='local', remote_host=parts[-2], remote_port=parts[-1])
                 if not entry['type']:
-                    entry['type'] = 'dynamic' if socks_probe(port) else 'local'
+                    entry['type'] = 'dynamic' if self.is_socks(port, info['pid']) else 'local'
             tunnels.append(entry)
         return tunnels
 
@@ -1912,18 +1923,19 @@ def tunnel_usage(pid, port):
             match = SS_USERS.search(line)
             usage['clients'].append((match.group(1), int(match.group(2))) if match else ('another user', 0))
     if pid:
-        usage['sent'], usage['received'] = ssh_traffic({pid: port}).get(pid, (None, None))
+        usage['sent'], usage['received'] = (ssh_traffic({pid: port}) or {}).get(pid, (None, None))
     return usage
 
 
 def ssh_traffic(ports_by_pid):
     """{pid: (bytes sent, bytes received)} on the connections of these ssh processes since they
-    opened, without the sockets clients opened to the tunnel port (pid -> port). One ss call."""
+    opened, without the sockets clients opened to the tunnel port (pid -> port). One ss call,
+    which only reads the kernel's socket table. None when ss fails."""
     try:
         out = subprocess.run(['ss', '-tinpH', 'state', 'established'],
                              capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
-        return {}
+        return None
     totals, current = {}, None
     for line in out.splitlines():
         if not line[:1].isspace():
@@ -2985,7 +2997,21 @@ class TunnelDialog(Gtk.Dialog):
 
 def usage_texts(app, config):
     """What the info icon shows for a tunnel: {'open', 'since', 'routing', 'clients', 'traffic' (since it
-    opened), 'recent' (last 10 minutes), 'recent_title', 'note'}"""
+    opened), 'recent' (last 10 minutes), 'recent_title', 'note'}. Reused for 1.5 seconds: GTK asks
+    for the tooltip on every pointer move, and each measurement runs ss twice."""
+    cache = app.__dict__.setdefault('_usage_cache', {})
+    hit = cache.get(config.get('id'))
+    if hit and time.monotonic() - hit[0] < 1.5:
+        return hit[1]
+    texts = _measure_usage_texts(app, config)
+    known = {c.get('id') for c in app.tunnels_config + app.external_configs}
+    for tunnel_id in [k for k in cache if k not in known]:
+        del cache[tunnel_id]
+    cache[config.get('id')] = (time.monotonic(), texts)
+    return texts
+
+
+def _measure_usage_texts(app, config):
     manager = app.tunnel_manager
     port = tunnel_port(config)
     process = manager.tunnels.get(config.get('id'))
@@ -3897,6 +3923,10 @@ class EasySSHTunnelApp(Gtk.Window):
                 desktop_notify(f"Tunnel '{row[7].get('name', '')}' stopped",
                                message or "The connection went down")
             last[tunnel_id] = status
+        if len(last) > len(self.tunnel_store):
+            listed = {row[7].get('id') for row in self.tunnel_store}
+            for tunnel_id in [k for k in last if k not in listed]:
+                del last[tunnel_id]
             switch_on = status in ON_STATUSES
             if (row[4], row[5], row[6], row[8]) != (status, status_color, message, switch_on):
                 row[4], row[5], row[6], row[8] = status, status_color, message, switch_on
@@ -3911,7 +3941,9 @@ class EasySSHTunnelApp(Gtk.Window):
                 ports[process.pid] = tunnel_port(config)
         for entry in manager.scanner.external_tunnels(manager.own_pids()):
             ports.setdefault(entry['pid'], entry['port'])
-        self.traffic.record(ssh_traffic(ports) if ports else {})
+        totals = ssh_traffic(ports) if ports else {}
+        if totals is not None:  # keep the history when ss failed this time
+            self.traffic.record(totals)
         return True
 
     def _status(self, config):
