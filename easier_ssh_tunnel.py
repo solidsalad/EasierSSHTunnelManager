@@ -1850,14 +1850,25 @@ def mark_pixbuf(mark, hex_color, size=16):
     return Gdk.pixbuf_get_from_surface(surface, 0, 0, size, size)
 
 
-def info_icon_pixbuf(bright=False, size=20):
-    """Muted round "i" for the info column; brighter under the pointer"""
+# Info icon shades (disc, "i"): other rows, the selected or hovered row, the pointer on the icon
+INFO_ICON_SHADES = {'dim': ("#2b313c", "#4b5466"), 'normal': ("#4a5265", "#7d8699"),
+                    'bright': ("#5d667b", "#e4e7ec")}
+_INFO_ICONS = {}
+
+
+def info_icon_pixbuf(shade='normal', size=20):
+    """Round "i" for the info column, in one of INFO_ICON_SHADES"""
+    if shade in _INFO_ICONS:
+        return _INFO_ICONS[shade]
+    disc, mark = (Gdk.RGBA(), Gdk.RGBA())
+    disc.parse(INFO_ICON_SHADES[shade][0])
+    mark.parse(INFO_ICON_SHADES[shade][1])
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
     ctx = cairo.Context(surface)
-    ctx.set_source_rgba(1, 1, 1, 0.20 if bright else 0.10)
+    ctx.set_source_rgb(disc.red, disc.green, disc.blue)
     ctx.arc(size / 2, size / 2, size / 2 - 0.5, 0, 6.2832)
     ctx.fill()
-    ctx.set_source_rgba(1, 1, 1, 0.90 if bright else 0.45)
+    ctx.set_source_rgb(mark.red, mark.green, mark.blue)
     ctx.arc(size / 2, size * 0.29, size * 0.075, 0, 6.2832)
     ctx.fill()
     ctx.set_line_width(size * 0.13)
@@ -1865,7 +1876,8 @@ def info_icon_pixbuf(bright=False, size=20):
     ctx.move_to(size / 2, size * 0.45)
     ctx.line_to(size / 2, size * 0.73)
     ctx.stroke()
-    return Gdk.pixbuf_get_from_surface(surface, 0, 0, size, size)
+    _INFO_ICONS[shade] = Gdk.pixbuf_get_from_surface(surface, 0, 0, size, size)
+    return _INFO_ICONS[shade]
 
 
 def process_start(pid):
@@ -3475,7 +3487,7 @@ class EasySSHTunnelApp(Gtk.Window):
         self.tunnel_view.set_has_tooltip(True)
         self.tunnel_view.connect("query-tooltip", self._on_query_tooltip)
 
-        # Info icon at the end of the selected or hovered row: opens the tunnel's usage
+        # Info icon at the end of every row (lighter on the selected or hovered one): the tunnel's usage
         self._hover = (None, False)  # (row path string, pointer over the icon)
         renderer = Gtk.CellRendererPixbuf()
         renderer.set_padding(8, 0)
@@ -3906,7 +3918,8 @@ class EasySSHTunnelApp(Gtk.Window):
         hover_path, on_icon = self._hover
         selected = self.tunnel_view.get_selection().path_is_selected(path)
         hovered = hover_path == path.to_string()
-        cell.set_property('pixbuf', info_icon_pixbuf(bright=hovered and on_icon) if selected or hovered else None)
+        shade = 'bright' if hovered and on_icon else 'normal' if selected or hovered else 'dim'
+        cell.set_property('pixbuf', info_icon_pixbuf(shade))
 
     def _set_hover(self, path, on_icon):
         if (path, on_icon) != self._hover:

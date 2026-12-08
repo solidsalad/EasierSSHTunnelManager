@@ -300,7 +300,7 @@ Until you acknowledge it, such a tunnel counts in the tray badge and its message
 
 ### Tunnel Info
 
-The round **i** at the end of the selected or hovered row shows the tunnel's usage. Hovering it gives a summary as a tooltip (open for, routing now, traffic); clicking it opens a panel next to it with more: when its ssh process started and whether the app or something else started it, which programs have a connection open through it now, the bytes sent and received on its ssh connection since it opened (encryption included; for a forward on a shared ControlMaster connection that is the whole connection), and its connection settings. The panel refreshes every 2 seconds.
+The round **i** at the end of each row (dark, lighter on the selected or hovered row) shows the tunnel's usage. Hovering it gives a summary as a tooltip (open for, routing now, traffic); clicking it opens a panel next to it with more: when its ssh process started and whether the app or something else started it, which programs have a connection open through it now, the bytes sent and received on its ssh connection since it opened (encryption included; for a forward on a shared ControlMaster connection that is the whole connection), and its connection settings. The panel refreshes every 2 seconds.
 
 In the tray menu, a new one has a submenu instead of the on/off click: **✓ Acknowledge** and **✕ Close and remove** (a saved tunnel held by an outside ssh only gets ✓). Once acknowledged, its row switches it on and off like any other.
 
