@@ -3488,11 +3488,13 @@ class EasySSHTunnelApp(Gtk.Window):
              "Import, export, ZeroOmega and site history"),
         ]
         self.toolbar_buttons = {}
+        self._button_tooltips = {}  # label -> tooltip (None: no tooltip with labels shown)
         for position, spec in enumerate(buttons):
             if spec is None:
                 toolbar.insert(Gtk.SeparatorToolItem(), position)
                 continue
             label, icon, variant, handler, tooltip = spec
+            self._button_tooltips[label] = tooltip
             button = Gtk.ToolButton()
             button.set_label(label)
             button.set_icon_widget(self._create_toolbar_icon(icon))
@@ -3503,14 +3505,17 @@ class EasySSHTunnelApp(Gtk.Window):
             toolbar.insert(button, position)
             self.toolbar_buttons[label] = button
 
-        # The toolbar scrolls sideways when the window is narrower than it, so the window fits
-        # small screens; the list below scrolls on its own
+        # A narrower window shrinks the toolbar: full, compact (less padding), icons only. Only
+        # below the icon row does it scroll sideways. The list below scrolls on its own.
         self.toolbar = toolbar
+        self._toolbar_mode = 'full'
+        self._toolbar_widths = {}  # mode -> natural width, measured while that mode is shown
         toolbar_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
                                             vscrollbar_policy=Gtk.PolicyType.NEVER)
         toolbar_scroll.set_propagate_natural_width(True)
         self.toolbar_scroll = toolbar_scroll
         toolbar_scroll.add(toolbar)
+        toolbar_scroll.connect("size-allocate", self._on_toolbar_space)
         vbox.pack_start(toolbar_scroll, False, False, 0)
 
         # Edit, Duplicate and Remove swap with the outside tunnel buttons: each pair keeps one width,
@@ -3798,6 +3803,15 @@ class EasySSHTunnelApp(Gtk.Window):
             margin-right: 6px;
         }
 
+        toolbar.manage-tunnel-toolbar.compact toolbutton button {
+            padding: 6px 7px;
+            margin-right: 3px;
+        }
+
+        toolbar.manage-tunnel-toolbar.compact separator {
+            min-width: 2px;
+        }
+
         toolbar.manage-tunnel-toolbar toolbutton button image,
         toolbar.manage-tunnel-toolbar toolbutton button label {
             color: inherit;
@@ -3896,6 +3910,39 @@ class EasySSHTunnelApp(Gtk.Window):
         icon.set_pixel_size(16)
         icon.get_style_context().add_class("toolbar-button-icon")
         return icon
+
+    TOOLBAR_MODES = ('full', 'compact', 'icons')
+
+    def _set_toolbar_mode(self, mode):
+        self._toolbar_mode = mode
+        context = self.toolbar.get_style_context()
+        (context.remove_class if mode == 'full' else context.add_class)("compact")
+        self.toolbar.set_style(Gtk.ToolbarStyle.ICONS if mode == 'icons' else Gtk.ToolbarStyle.BOTH_HORIZ)
+        for label, button in self.toolbar_buttons.items():
+            tooltip = self._button_tooltips.get(label)
+            if mode == 'icons':
+                tooltip = f"{label}: {tooltip}" if tooltip else label
+            # a tool item keeps its tooltip on the button inside it
+            inner = button.get_child()
+            if tooltip:
+                inner.set_tooltip_text(tooltip)
+            else:
+                inner.set_has_tooltip(False)
+
+    def _on_toolbar_space(self, scroll, allocation):
+        """Pick the widest toolbar mode that fits the width the window gives it. A mode's width is
+        known once it has been on screen (CSS applies on the next frame); an unknown one is tried."""
+        widths = self._toolbar_widths
+        widths[self._toolbar_mode] = self.toolbar.get_preferred_width()[1]
+        target = 'icons'
+        for mode in self.TOOLBAR_MODES:
+            width = widths.get(mode)
+            if width is None or width <= allocation.width:
+                target = mode
+                break
+        if target != self._toolbar_mode:
+            # not while GTK is still allocating sizes
+            GLib.idle_add(lambda: self._set_toolbar_mode(target) or False)
 
     def _fit_to_screen(self):
         """Open as wide as the toolbar and 420 px tall, but never larger than the screen"""
