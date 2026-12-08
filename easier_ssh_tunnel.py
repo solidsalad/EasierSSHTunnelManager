@@ -3572,11 +3572,15 @@ class EasySSHTunnelApp(Gtk.Window):
             toolbar.insert(button, position)
             self.toolbar_buttons[label] = button
 
-        # A narrower window shrinks the toolbar: full, compact (less padding), icons only. Only
-        # below the icon row does it scroll sideways. The list below scrolls on its own.
+        # The toolbar follows the window width in three levels, each sizing smoothly: full size
+        # (more width stays empty on the right); labels with 0 to TOOLBAR_EXTRA px of extra room a
+        # side, the same for every button; icons only once not every label fits, again 0 to
+        # TOOLBAR_EXTRA. Only below the icon row does it scroll sideways. The list scrolls on its own.
         self.toolbar = toolbar
-        self._toolbar_mode = 'full'
-        self._toolbar_widths = {}  # mode -> natural width, measured while that mode is shown
+        self._toolbar_icons = False
+        self._toolbar_naturals = None  # {'labels'|'icons': {button: width}}, measured on screen once
+        self._toolbar_space = None  # width the window last gave the toolbar
+        self._toolbar_sized_window = False
         toolbar_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
                                             vscrollbar_policy=Gtk.PolicyType.NEVER)
         toolbar_scroll.set_propagate_natural_width(True)
@@ -3585,13 +3589,11 @@ class EasySSHTunnelApp(Gtk.Window):
         toolbar_scroll.connect("size-allocate", self._on_toolbar_space)
         vbox.pack_start(toolbar_scroll, False, False, 0)
 
-        # Edit, Duplicate and Remove swap with the outside tunnel buttons: each pair keeps one width,
-        # so the buttons to their right do not move. show_all() must not show the hidden half.
+        # Edit, Duplicate and Remove swap with the outside tunnel buttons; show_all() must not show
+        # the hidden half
         for saved, outsides in self.SWAPPED_BUTTONS:
-            group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
             for name in (saved,) + outsides:
                 button = self.toolbar_buttons[name]
-                group.add_widget(button)
                 button.show_all()
                 button.set_no_show_all(True)
             for name in outsides:
@@ -3862,21 +3864,12 @@ class EasySSHTunnelApp(Gtk.Window):
             color: #e8e8e8;
             border-radius: 2px;
             border: 1px solid @border_weak;
-            padding: 6px 14px;
+            padding: 6px 4px;
             min-height: 34px;
             background-image: none;
             text-shadow: none;
             box-shadow: none;
-            margin-right: 6px;
-        }
-
-        toolbar.manage-tunnel-toolbar.compact toolbutton button {
-            padding: 6px 7px;
-            margin-right: 3px;
-        }
-
-        toolbar.manage-tunnel-toolbar.compact separator {
-            min-width: 2px;
+            margin-right: 4px;
         }
 
         toolbar.manage-tunnel-toolbar toolbutton button image,
@@ -3978,16 +3971,21 @@ class EasySSHTunnelApp(Gtk.Window):
         icon.get_style_context().add_class("toolbar-button-icon")
         return icon
 
-    TOOLBAR_MODES = ('full', 'compact', 'icons')
+    # Extra room beside a toolbar button's content, per side, at most: on top of the 4 px of
+    # CSS padding this gives the 14 px of the full-size look
+    TOOLBAR_EXTRA = 10
 
-    def _set_toolbar_mode(self, mode):
-        self._toolbar_mode = mode
-        context = self.toolbar.get_style_context()
-        (context.remove_class if mode == 'full' else context.add_class)("compact")
-        self.toolbar.set_style(Gtk.ToolbarStyle.ICONS if mode == 'icons' else Gtk.ToolbarStyle.BOTH_HORIZ)
+    def _toolbar_style(self, icons):
+        """Icons only, or icons with labels (icon on the left, the label centered in the rest)"""
+        self.toolbar.set_style(Gtk.ToolbarStyle.ICONS if icons else Gtk.ToolbarStyle.BOTH_HORIZ)
+
+    def _set_toolbar_icons(self, icons):
+        """Icons only (the button name moves into the tooltip), or icons with labels"""
+        self._toolbar_icons = icons
+        self._toolbar_style(icons)
         for label, button in self.toolbar_buttons.items():
             tooltip = self._button_tooltips.get(label)
-            if mode == 'icons':
+            if icons:
                 tooltip = f"{label}: {tooltip}" if tooltip else label
             # a tool item keeps its tooltip on the button inside it
             inner = button.get_child()
@@ -3996,20 +3994,62 @@ class EasySSHTunnelApp(Gtk.Window):
             else:
                 inner.set_has_tooltip(False)
 
+    def _measure_toolbar(self):
+        """Natural width of every button, with labels and icons only, without extra room"""
+        naturals = {}
+        for icons in (False, True):
+            self._toolbar_style(icons)
+            widths = {}
+            for name, item in self.toolbar_buttons.items():
+                shown = item.get_visible()
+                item.set_size_request(-1, -1)
+                item.set_visible(True)  # a hidden widget measures 0
+                widths[name] = item.get_preferred_width()[1]
+                item.set_visible(shown)
+            naturals['icons' if icons else 'labels'] = widths
+        self._toolbar_style(self._toolbar_icons)
+        self._toolbar_separators = sum(item.get_preferred_width()[1] for item in self.toolbar.get_children()
+                                       if isinstance(item, Gtk.SeparatorToolItem))
+        self._toolbar_naturals = naturals
+
     def _on_toolbar_space(self, scroll, allocation):
-        """Pick the widest toolbar mode that fits the width the window gives it. A mode's width is
-        known once it has been on screen (CSS applies on the next frame); an unknown one is tried."""
-        widths = self._toolbar_widths
-        widths[self._toolbar_mode] = self.toolbar.get_preferred_width()[1]
-        target = 'icons'
-        for mode in self.TOOLBAR_MODES:
-            width = widths.get(mode)
-            if width is None or width <= allocation.width:
-                target = mode
-                break
-        if target != self._toolbar_mode:
+        if allocation.width != self._toolbar_space:
+            self._toolbar_space = allocation.width
             # not while GTK is still allocating sizes
-            GLib.idle_add(lambda: self._set_toolbar_mode(target) or False)
+            GLib.idle_add(lambda: self._layout_toolbar() or False)
+
+    def _layout_toolbar(self):
+        """Size the toolbar buttons for the width the window gives it (see TOOLBAR_EXTRA)"""
+        if self._toolbar_space is None:
+            return
+        if self._toolbar_naturals is None:
+            self._measure_toolbar()
+        visible = [name for name, item in self.toolbar_buttons.items() if item.get_visible()]
+        if not self._toolbar_sized_window:
+            # first time on screen: as wide as the full-size toolbar, if the screen allows
+            self._toolbar_sized_window = True
+            labels = self._toolbar_naturals['labels']
+            full = sum(labels[n] for n in visible) + self._toolbar_separators \
+                + 2 * self.TOOLBAR_EXTRA * len(visible) + 2 * self.get_border_width() + 4
+            monitor = self.get_display().get_monitor_at_window(self.get_window()) \
+                if self.get_window() is not None else None
+            limit = monitor.get_workarea().width - 40 if monitor is not None else full
+            if self.get_size()[0] < min(full, limit):
+                self.resize(min(full, limit), self.get_size()[1])
+                return
+        width = self._toolbar_space - 2  # a little slack for rounding
+        for icons in (False, True):
+            naturals = self._toolbar_naturals['icons' if icons else 'labels']
+            base = sum(naturals[n] for n in visible) + self._toolbar_separators
+            if width >= base:
+                break
+        extra = max(0, min(self.TOOLBAR_EXTRA, (width - base) // (2 * len(visible)))) if visible else 0
+        if icons != self._toolbar_icons:
+            self._set_toolbar_icons(icons)
+        for name, item in self.toolbar_buttons.items():
+            want = naturals[name] + 2 * extra if name in visible else -1
+            if item.get_size_request()[0] != want:
+                item.set_size_request(want, -1)
 
     def _fit_to_screen(self):
         """Open as wide as the toolbar and 420 px tall, but never larger than the screen"""
@@ -4607,10 +4647,14 @@ class EasySSHTunnelApp(Gtk.Window):
         # an outside tunnel: Acknowledge while it is new, then Edit look in that place
         new = external and self._new_external_key(selected) is not None
         shown = {"Add to list", "Close and remove", "Acknowledge" if new else "Edit look"} if external else set()
+        changed = False
         for saved, outsides in self.SWAPPED_BUTTONS:
-            self.toolbar_buttons[saved].set_visible(not external)
-            for name in outsides:
-                self.toolbar_buttons[name].set_visible(name in shown)
+            for name, visible in ((saved, not external),) + tuple((n, n in shown) for n in outsides):
+                if self.toolbar_buttons[name].get_visible() != visible:
+                    self.toolbar_buttons[name].set_visible(visible)
+                    changed = True
+        if changed and self._toolbar_naturals is not None:
+            self._layout_toolbar()
 
 
     # Choices in the dialog for Terminal on a tunnel that is not open
