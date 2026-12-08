@@ -4000,17 +4000,17 @@ class EasySSHTunnelApp(Gtk.Window):
     TOOLBAR_EXTRA = (10, 10)
     TOOLBAR_MIN_EXTRA = (6, 3)
 
-    def _toolbar_style(self, icons):
-        """Icons only, or icons with labels (icon on the left, the label centered in the rest)"""
-        self.toolbar.set_style(Gtk.ToolbarStyle.ICONS if icons else Gtk.ToolbarStyle.BOTH_HORIZ)
-
-    def _set_toolbar_icons(self, icons):
-        """Icons only (the button name moves into the tooltip), or icons with labels"""
-        self._toolbar_icons = icons
-        self._toolbar_style(icons)
+    def _set_icon_buttons(self, icon_only):
+        """Show these buttons as icons only (their name moves into the tooltip), the rest with
+        their label. GTK shows only the icon of a button that is not "important"."""
+        self._toolbar_icon_set = set(icon_only)
+        self._toolbar_icons = all(n in icon_only for n in self.toolbar_buttons)
         for label, button in self.toolbar_buttons.items():
+            icon = label in icon_only
+            if button.get_is_important() == icon:
+                button.set_is_important(not icon)
             tooltip = self._button_tooltips.get(label)
-            if icons:
+            if icon:
                 tooltip = f"{label}: {tooltip}" if tooltip else label
             # a tool item keeps its tooltip on the button inside it
             inner = button.get_child()
@@ -4020,29 +4020,32 @@ class EasySSHTunnelApp(Gtk.Window):
                 inner.set_has_tooltip(False)
 
     def _measure_toolbar(self):
-        """Natural width of every button, with labels and icons only, without extra room"""
-        naturals = {}
-        for icons in (False, True):
-            self._toolbar_style(icons)
-            widths = {}
-            for name, item in self.toolbar_buttons.items():
-                shown = item.get_visible()
-                item.set_size_request(-1, -1)
+        """Natural width of every button, with its label and as icon only, without extra room"""
+        self.toolbar.set_style(Gtk.ToolbarStyle.BOTH_HORIZ)
+        naturals = {'labels': {}, 'icons': {}}
+        for name, item in self.toolbar_buttons.items():
+            shown, important = item.get_visible(), item.get_is_important()
+            item.set_size_request(-1, -1)
+            item.set_visible(True)  # a hidden widget measures 0
+            for icons in (False, True):
+                item.set_is_important(not icons)
                 item.get_child().set_margin_end(0)  # the gap after a button is set in _layout_toolbar
-                if item.get_child().get_child() is not None:
-                    item.get_child().get_child().set_margin_start(0)
-                    item.get_child().get_child().set_margin_end(0)
-                item.set_visible(True)  # a hidden widget measures 0
-                widths[name] = item.get_preferred_width()[1]
-                item.set_visible(shown)
-            # "_add_to_list": the Add button as if it still said "Add to list" (sets Edit's width)
-            widths['_add_to_list'] = widths['Add']
-            label = self._find_label(self.toolbar_buttons['Add'])
-            if not icons and label is not None:
-                widths['_add_to_list'] += label.create_pango_layout("Add to list").get_pixel_size()[0] \
-                    - label.create_pango_layout(label.get_text()).get_pixel_size()[0]
-            naturals['icons' if icons else 'labels'] = widths
-        self._toolbar_style(self._toolbar_icons)
+                content = item.get_child().get_child()
+                if content is not None:
+                    content.set_margin_start(0)
+                    content.set_margin_end(0)
+                naturals['icons' if icons else 'labels'][name] = item.get_preferred_width()[1]
+            item.set_is_important(important)
+            item.set_visible(shown)
+        # "_add_to_list": the Add button as if it still said "Add to list" (sets Edit's width)
+        naturals['labels']['_add_to_list'] = naturals['labels']['Add']
+        naturals['icons']['_add_to_list'] = naturals['icons']['Add']
+        self.toolbar_buttons['Add'].set_is_important(True)
+        label = self._find_label(self.toolbar_buttons['Add'])
+        if label is not None:
+            naturals['labels']['_add_to_list'] += label.create_pango_layout("Add to list").get_pixel_size()[0] \
+                - label.create_pango_layout(label.get_text()).get_pixel_size()[0]
+        self._set_icon_buttons(getattr(self, '_toolbar_icon_set', set()))
         self._toolbar_separator_items = [item for item in self.toolbar.get_children()
                                          if isinstance(item, Gtk.SeparatorToolItem)]
         self._toolbar_naturals = naturals
@@ -4069,19 +4072,29 @@ class EasySSHTunnelApp(Gtk.Window):
             # not while GTK is still allocating sizes
             GLib.idle_add(lambda: self._layout_toolbar() or False)
 
+    # Buttons that turn into icons only, step by step, when even the smallest labels do not
+    # fit: New first, then Settings, then all of them
+    ICON_STEPS = (("New",), ("New", "Settings"), None)
+
     def _layout_toolbar(self):
-        """Size the toolbar buttons for the width the window gives it (see TOOLBAR_EXTRA)"""
+        """Size the toolbar buttons for the width the window gives it: full size (more room stays
+        free before the last group); then the gaps shrink; then every button's padding down to its
+        own smallest; then New turns into its icon, then Settings, then all buttons, each step
+        shrinking the same way"""
         if self._toolbar_space is None:
             return
         if self._toolbar_naturals is None:
             self._measure_toolbar()
         visible = [name for name, item in self.toolbar_buttons.items() if item.get_visible()]
+        if not visible:
+            return
+        gaps, seps = len(visible) - 1, len(self._toolbar_separator_items)
         if not self._toolbar_sized_window:
             # first time on screen: as wide as the full-size toolbar, if the screen allows
             self._toolbar_sized_window = True
-            sizes = self._toolbar_sizes(False)
-            full = sum(sizes[n][1] for n in visible) + max(0, len(visible) - 1) * self.BUTTON_GAP[1] \
-                + len(self._toolbar_separator_items) * self.GROUP_GAP[1] + 2 * self.get_border_width() + 4
+            sizes = self._toolbar_sizes(set())
+            full = sum(sizes[n][1] for n in visible) + gaps * self.BUTTON_GAP[1] \
+                + seps * self.GROUP_GAP[1] + 2 * self.get_border_width() + 4
             monitor = self.get_display().get_monitor_at_window(self.get_window()) \
                 if self.get_window() is not None else None
             limit = monitor.get_workarea().width - 40 if monitor is not None else full
@@ -4089,19 +4102,32 @@ class EasySSHTunnelApp(Gtk.Window):
                 self.resize(min(full, limit), self.get_size()[1])
                 return
         width = self._toolbar_space
-        gaps, seps = max(0, len(visible) - 1), len(self._toolbar_separator_items)
-        # The window gets no narrower than the smallest icon-only toolbar
-        icon_sizes = self._toolbar_sizes(True)
-        narrowest = sum(icon_sizes[n][0] for n in visible) + gaps * self.BUTTON_GAP[0] \
-            + seps * self.GROUP_GAP[0]
+
+        # The smallest toolbar for a set of icon-only buttons, for the widest button that can be
+        # in each place (Edit, Acknowledge or Edit look; ...), so a saved and an outside tunnel
+        # selected switch at the same width
+        def smallest(icon_only):
+            sizes = self._toolbar_sizes(icon_only)
+            slot = {}
+            for saved, outsides in self.SWAPPED_BUTTONS:
+                for n in (saved,) + outsides:
+                    slot[n] = max(sizes[m][0] for m in (saved,) + outsides)
+            return sum(slot.get(n, sizes[n][0]) for n in visible) + gaps * self.BUTTON_GAP[0] \
+                + seps * self.GROUP_GAP[0]
+        everything = set(self.toolbar_buttons)
+        steps = [set()] + [set(step) if step else everything for step in self.ICON_STEPS]
+        # The window gets no narrower than the smallest all-icons toolbar
+        narrowest = smallest(everything)
         if self.toolbar_scroll.get_size_request()[0] != narrowest:
             self.toolbar_scroll.set_size_request(narrowest, -1)
-        gap_room = gaps * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]) + seps * (self.GROUP_GAP[1] - self.GROUP_GAP[0])
-        for icons in (False, True):
-            sizes = self._toolbar_sizes(icons)
-            low = sum(sizes[n][0] for n in visible) + gaps * self.BUTTON_GAP[0] + seps * self.GROUP_GAP[0]
-            if width >= low:
+        icon_only = everything
+        for step in steps:
+            if width >= smallest(step):
+                icon_only = step
                 break
+        sizes = self._toolbar_sizes(icon_only)
+
+        gap_room = gaps * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]) + seps * (self.GROUP_GAP[1] - self.GROUP_GAP[0])
         excess = sum(sizes[n][1] for n in visible) + gaps * self.BUTTON_GAP[1] + seps * self.GROUP_GAP[1] - width
         # 1. the gaps between buttons and between groups shrink together, linearly
         share = min(1.0, max(0.0, excess / gap_room)) if gap_room else 1.0
@@ -4109,7 +4135,7 @@ class EasySSHTunnelApp(Gtk.Window):
         group_gap = self.GROUP_GAP[1] - math.ceil(share * (self.GROUP_GAP[1] - self.GROUP_GAP[0]))
         excess -= gaps * (self.BUTTON_GAP[1] - gap) + seps * (self.GROUP_GAP[1] - group_gap)
         # 2. then every button gives up the same number of pixels, but none below its own
-        # minimum; so buttons with more spare room keep shrinking after the others reached theirs
+        # smallest; so buttons with more spare room keep shrinking after the others reached theirs
         spare = {n: sizes[n][1] - sizes[n][0] for n in visible}
         cut = 0
         if excess > 0:
@@ -4153,8 +4179,8 @@ class EasySSHTunnelApp(Gtk.Window):
             # every button at its largest: the rest goes before the last group (Settings), so the
             # right edges still line up
             group_gaps[-1] += over
-        if icons != self._toolbar_icons:
-            self._set_toolbar_icons(icons)
+        if icon_only != getattr(self, '_toolbar_icon_set', None):
+            self._set_icon_buttons(icon_only)
         for item, size in zip(self._toolbar_separator_items, group_gaps):
             if item.get_size_request()[0] != size:
                 item.set_size_request(size, -1)
@@ -4172,7 +4198,7 @@ class EasySSHTunnelApp(Gtk.Window):
             content = item.get_child().get_child()
             if content is not None:
                 left = right = 0
-                if not icons and name in visible:
+                if name not in icon_only and name in visible:
                     room = button_width[name] - self._toolbar_naturals['labels'][name]
                     low, high = sum(self.TOOLBAR_MIN_EXTRA), sum(self.TOOLBAR_EXTRA)
                     t = max(0.0, min(1.0, (room - low) / (high - low)))
@@ -4207,17 +4233,25 @@ class EasySSHTunnelApp(Gtk.Window):
                          (("Duplicate", "Add"), ("Duplicate", "Acknowledge", "Edit look")),
                          (("Remove", "Close and remove"), ("Remove", "Close and remove")))
 
-    def _toolbar_sizes(self, icons):
-        """{button: (smallest, full size)}: smallest is its content plus TOOLBAR_MIN_EXTRA; full
-        size its content plus TOOLBAR_EXTRA, or the width FULL_WIDTH_GROUPS sets"""
-        naturals = self._toolbar_naturals['icons' if icons else 'labels']
+    def _toolbar_sizes(self, icon_only):
+        """{button: (smallest, full size)}, with the buttons in icon_only as icons only: smallest
+        is the content plus TOOLBAR_MIN_EXTRA; full size the content plus TOOLBAR_EXTRA, or for
+        buttons with their label the width FULL_WIDTH_GROUPS sets"""
+        if icon_only is True:
+            icon_only = set(self.toolbar_buttons)
+        elif not icon_only:
+            icon_only = set()
+        labels, icons = self._toolbar_naturals['labels'], self._toolbar_naturals['icons']
+        naturals = {n: (icons if n in icon_only else labels)[n] for n in labels}
         own = {n: w + sum(self.TOOLBAR_EXTRA) for n, w in naturals.items()}
+        label_own = {n: w + sum(self.TOOLBAR_EXTRA) for n, w in labels.items()}
         full = dict(own)
         for members, sources in self.FULL_WIDTH_GROUPS:
-            width = max(own[n] for n in sources)
+            width = max(label_own[n] for n in sources)
             for n in members:
-                # never below what the button needs at its smallest
-                full[n] = max(width, naturals[n] + sum(self.TOOLBAR_MIN_EXTRA))
+                if n not in icon_only:
+                    # never below what the button needs at its smallest
+                    full[n] = max(width, naturals[n] + sum(self.TOOLBAR_MIN_EXTRA))
         return {n: (naturals[n] + sum(self.TOOLBAR_MIN_EXTRA), full[n]) for n in naturals}
 
     def _fit_to_screen(self):
