@@ -2515,10 +2515,9 @@ class ColorPickerDialog(Gtk.Dialog):
         recent_title = self._title("RECENT")
         recent_title.set_margin_top(12)
         layout.attach(recent_title, 0, 4, 1, 1)
-        recent = self._grid(memory.recent, empty="Colors you save on a tunnel show up here")
-        # Room for two rows, also while there are fewer recent colors
-        recent.set_size_request(-1, 2 * 46 + 8)
-        layout.attach(recent, 0, 5, 1, 1)
+        self.recent_holder = Gtk.Box()
+        layout.attach(self.recent_holder, 0, 5, 1, 1)
+        self._fill_recent()
         self._fill_mine()
 
         shades = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, homogeneous=True)
@@ -2599,6 +2598,17 @@ class ColorPickerDialog(Gtk.Dialog):
             label.get_style_context().add_class("dim-label")
             grid.attach(label, 0, 0, self.COLUMNS, 1)
         return grid
+
+    def _fill_recent(self):
+        """The Recent grid; filled again when the editor adds a color while the picker is open"""
+        for child in self.recent_holder.get_children():
+            self.swatches = [s for s in self.swatches if s.get_parent() is not child]
+            self.recent_holder.remove(child)
+        recent = self._grid(self.memory.recent, empty="Colors you save on a tunnel show up here")
+        # Room for two rows, also while there are fewer recent colors
+        recent.set_size_request(-1, 2 * 46 + 8)
+        self.recent_holder.pack_start(recent, False, False, 0)
+        self.recent_holder.show_all()
 
     def _fill_mine(self):
         for child in self.mine_holder.get_children():
@@ -2696,6 +2706,7 @@ class ColorPickerDialog(Gtk.Dialog):
         if run_popup(chooser, self) == Gtk.ResponseType.OK:
             picked = as_hex(chooser.get_rgba())
             self.memory.add_recent(picked)
+            self._fill_recent()
         else:
             self.row = before[1]
             self.choose(before[0], keep_row=True)
