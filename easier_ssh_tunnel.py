@@ -2925,139 +2925,139 @@ class TunnelDialog(Gtk.Dialog):
         return data
 
 
-class TunnelInfoWindow(Gtk.Dialog):
-    """Usage of one tunnel: how long it is open, what routes through it now, traffic since it
-    opened, and its connection settings. Refreshes every 2 seconds while open."""
+def usage_texts(app, config):
+    """What the info icon shows for a tunnel: {'open', 'since', 'routing', 'clients', 'traffic', 'note'}"""
+    manager = app.tunnel_manager
+    port = tunnel_port(config)
+    process = manager.tunnels.get(config.get('id'))
+    own = process is not None and process.poll() is None
+    if own:
+        pid = process.pid
+    else:
+        owner = manager.port_owner(port) or {}
+        pid = owner.get('pid') if owner.get('proc') == 'ssh' else None
+    usage = tunnel_usage(pid, port) if pid else None
+    if not usage or not usage['started']:
+        return {'open': "Not open", 'since': "", 'routing': "Nothing", 'clients': "", 'traffic': "-", 'note': ""}
+    started = time.strftime('%d/%m/%Y %H:%M', time.localtime(usage['started']))
+    texts = {'open': human_duration(time.time() - usage['started']),
+             'since': f"since {started}, ssh pid {pid}, " + ("started by this app" if own else "started outside the app")}
+    counts = {}
+    for name, _client_pid in usage['clients']:
+        counts[name] = counts.get(name, 0) + 1
+    if usage['clients']:
+        texts['routing'] = f"{len(usage['clients'])} connection(s)"
+        texts['clients'] = ", ".join(f"{name} ({n})" for name, n in sorted(counts.items(), key=lambda kv: -kv[1]))
+    else:
+        texts['routing'] = "Nothing" if port else "-"
+        texts['clients'] = "" if port else "measured on local ports; this forward listens on the server"
+    if usage['sent'] is None:
+        texts['traffic'], texts['note'] = "-", "no ssh connection found for this process"
+    else:
+        texts['traffic'] = f"\u2191 {human_bytes(usage['sent'])}   \u2193 {human_bytes(usage['received'])}"
+        # a forward added to a ControlMaster connection shares its traffic with the others
+        shared = not own and any(e['control_path'] for e in manager.scanner.external_tunnels(
+            manager.own_pids()) if e['port'] == port)
+        texts['note'] = (f"Traffic is counted on the ssh connection to {config.get('ssh_host', '')}, encryption "
+                         "included" + (", shared with other forwards (ControlMaster)." if shared else "."))
+    return texts
 
-    def __init__(self, app, config):
-        super().__init__(title="Tunnel info", transient_for=app, modal=False, use_header_bar=True)
+
+class TunnelInfoPopover(Gtk.Popover):
+    """Usage of one tunnel next to its info icon: how long it is open, what routes through it now,
+    traffic since it opened, and its connection. Refreshes every 2 seconds while open."""
+
+    def __init__(self, app, config, rect):
+        super().__init__(relative_to=app.tunnel_view)
         self.app, self.config = app, config
-        self.set_default_size(560, -1)
-        self.get_style_context().add_class("settings-dialog")
-        content = self.get_content_area()
-        content.set_border_width(18)
-        content.set_spacing(6)
+        self.set_pointing_to(rect)
+        self.set_position(Gtk.PositionType.LEFT)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for margin in ("top", "bottom", "start", "end"):
+            getattr(box, f"set_margin_{margin}")(14)
 
-        # Header: color dot, name, status, one line with the connection
-        header = Gtk.Box(spacing=12)
+        header = Gtk.Box(spacing=10)
         self.dot = Gtk.Image()
         header.pack_start(self.dot, False, False, 0)
-        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        self.name_label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
-        self.where_label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        self.name_label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=40)
+        self.where_label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=48)
         self.where_label.get_style_context().add_class("dim-label")
         titles.pack_start(self.name_label, False, False, 0)
         titles.pack_start(self.where_label, False, False, 0)
         header.pack_start(titles, True, True, 0)
-        self.status_label = Gtk.Label(valign=Gtk.Align.CENTER)
+        self.status_label = Gtk.Label(valign=Gtk.Align.START)
         header.pack_end(self.status_label, False, False, 0)
-        content.pack_start(header, False, False, 4)
+        box.pack_start(header, False, False, 0)
+        box.pack_start(Gtk.Separator(), False, False, 0)
 
-        content.pack_start(SettingsDialog._heading("Usage"), False, False, 12)
-        usage = SettingsDialog._group()
-        self.open_row = self._value_row(usage, "document-open-recent-symbolic", "Open for")
-        self.routing_row = self._value_row(usage, "network-transmit-receive-symbolic", "Routing now")
-        self.traffic_row = self._value_row(usage, "network-wired-symbolic", "Traffic since opening")
-        content.pack_start(usage, False, False, 0)
+        grid = Gtk.Grid(column_spacing=18, row_spacing=6)
+        self.values = {}
+        for row, (key, title) in enumerate((
+                ('open', "Open for"), ('since', ""), ('routing', "Routing now"), ('clients', ""),
+                ('traffic', "Traffic"), ('server', "SSH server"), ('user', "User"), ('forward', "Forward"))):
+            if title:
+                name = Gtk.Label(label=title, xalign=0, valign=Gtk.Align.START)
+                name.get_style_context().add_class("dim-label")
+                grid.attach(name, 0, row, 1, 1)
+            value = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
+            if not title:  # detail line under the value above it
+                value.get_style_context().add_class("dim-label")
+            grid.attach(value, 1, row, 1, 1)
+            self.values[key] = value
+        box.pack_start(grid, False, False, 0)
+        self.note = Gtk.Label(xalign=0, wrap=True, max_width_chars=56)
+        self.note.get_style_context().add_class("dim-label")
+        box.pack_start(self.note, False, False, 0)
+        self.add(box)
 
-        content.pack_start(SettingsDialog._heading("Connection"), False, False, 12)
-        connection = SettingsDialog._group()
-        self.connection_rows = [self._value_row(connection, icon, title) for icon, title in (
-            ("network-server-symbolic", "SSH server"), ("system-users-symbolic", "User"),
-            ("emblem-system-symbolic", "Type"), ("network-workgroup-symbolic", "Forward"))]
-        content.pack_start(connection, False, False, 0)
-
-        self.connect("response", lambda *_: self.destroy())
-        self.get_action_area().hide()
-        self.show_all()
-        # after show_all, which would show the empty subtitles again
+        box.show_all()
         self.refresh()
-        self.resize(560, 1)
         self._timer = GLib.timeout_add_seconds(2, self.refresh)
-        self.connect("destroy", lambda *_: GLib.source_remove(self._timer))
+        self.connect("closed", self._on_closed)
+        self.popup()
 
-    @staticmethod
-    def _value_row(group, icon, title):
-        value = Gtk.Label(xalign=1, selectable=True, ellipsize=Pango.EllipsizeMode.END, max_width_chars=34)
-        row = SettingsDialog._row(icon, title, " ", value)
-        group.add(row)
-        return row
+    def _on_closed(self, _popover):
+        GLib.source_remove(self._timer)
+        GLib.idle_add(lambda: self.destroy() or False)
 
-    @staticmethod
-    def _set(row, value, subtitle=""):
-        if row.control.get_text() != value:
-            row.control.set_text(value)
-        SettingsDialog._small(row.subtitle, subtitle)
-        row.subtitle.set_visible(bool(subtitle))
-
-    def _pid(self):
-        """The ssh process of this tunnel: the app's own, else the one holding its port"""
-        manager = self.app.tunnel_manager
-        process = manager.tunnels.get(self.config.get('id'))
-        if process is not None and process.poll() is None:
-            return process.pid, True
-        owner = manager.port_owner(tunnel_port(self.config)) or {}
-        return (owner.get('pid') or None) if owner.get('proc') == 'ssh' else None, False
+    def _set(self, key, text, small=False):
+        label = self.values[key]
+        markup = f'<span size="small">{GLib.markup_escape_text(text)}</span>' if small \
+            else GLib.markup_escape_text(text)
+        label.set_markup(markup)
+        label.set_visible(bool(text))
 
     def refresh(self):
-        config, manager = self.config, self.app.tunnel_manager
+        config = self.config
         status, status_color, _message = self.app._status(config)
         port = tunnel_port(config)
-        user, host = config.get('ssh_user'), config.get('ssh_host', '')
-        self.dot.set_from_pixbuf(color_dot_pixbuf(config.get('color'), size=22))
-        self.name_label.set_markup(f'<span size="large" weight="bold">'
-                                   f'{GLib.markup_escape_text(config.get("name", ""))}</span>')
+        host = config.get('ssh_host', '')
         kind = {'dynamic': 'SOCKS proxy', 'local': 'Local forward', 'remote': 'Remote forward'}.get(
             config.get('type'), config.get('type', ''))
-        self.where_label.set_text(f"{kind} on port {port} through {host}" if port else f"{kind} through {host}")
+        self.dot.set_from_pixbuf(color_dot_pixbuf(config.get('color'), size=18))
+        self.name_label.set_markup(f'<span size="large" weight="bold">'
+                                   f'{GLib.markup_escape_text(config.get("name", ""))}</span>')
+        self.where_label.set_text(f"{kind} on port {port}" if port else kind)
         self.status_label.set_markup(f'<span weight="bold" foreground="{status_color}">'
                                      f'{GLib.markup_escape_text(status)}</span>')
-        self.set_title(f"Tunnel info: {config.get('name', '')}")
-
-        pid, own = self._pid()
-        usage = tunnel_usage(pid, port) if pid else None
-        if not usage or not usage['started']:
-            self._set(self.open_row, "Not open")
-            self._set(self.routing_row, "Nothing")
-            self._set(self.traffic_row, "-")
-        else:
-            started = time.strftime('%d/%m/%Y %H:%M', time.localtime(usage['started']))
-            by = "started by this app" if own else "started outside the app"
-            self._set(self.open_row, human_duration(time.time() - usage['started']),
-                      f"since {started}, ssh pid {pid}, {by}")
-            clients = usage['clients']
-            if clients:
-                counts = {}
-                for name, _client_pid in clients:
-                    counts[name] = counts.get(name, 0) + 1
-                self._set(self.routing_row, f"{len(clients)} connection(s)",
-                          ", ".join(f"{name} ({n})" for name, n in sorted(counts.items(), key=lambda kv: -kv[1])))
-            elif port:
-                self._set(self.routing_row, "Nothing", "No program has a connection open through it")
-            else:
-                self._set(self.routing_row, "-", "Measured on local ports; this forward listens on the server")
-            if usage['sent'] is None:
-                self._set(self.traffic_row, "-", "No ssh connection found for this process")
-            else:
-                # a forward added to a ControlMaster connection shares its traffic with the others
-                shared = not own and any(e['control_path'] for e in manager.scanner.external_tunnels(
-                    manager.own_pids()) if e['port'] == port)
-                shared = " That connection is shared with other forwards (ControlMaster)." if shared else ""
-                self._set(self.traffic_row,
-                          f"\u2191 {human_bytes(usage['sent'])}   \u2193 {human_bytes(usage['received'])}",
-                          f"Sent and received on the ssh connection to {host}, encryption included." + shared)
-
-        rows = self.connection_rows
-        self._set(rows[0], f"{host}:{config.get('ssh_port') or '22'}")
-        self._set(rows[1], user or "(from ssh config)")
-        self._set(rows[2], kind)
+        texts = usage_texts(self.app, config)
+        self._set('open', texts['open'])
+        self._set('since', texts['since'], small=True)
+        self._set('routing', texts['routing'])
+        self._set('clients', texts['clients'], small=True)
+        self._set('traffic', texts['traffic'])
+        self._set('server', f"{host}:{config.get('ssh_port') or '22'}")
+        self._set('user', config.get('ssh_user') or "(from ssh config)")
         if config.get('type') == 'dynamic':
             forward = f"localhost:{port} (SOCKS)"
         elif config.get('type') == 'remote':
             forward = f"server:{config.get('remote_port')} \u2192 {config.get('remote_host')}:{config.get('local_port')}"
         else:
             forward = f"localhost:{port} \u2192 {config.get('remote_host')}:{config.get('remote_port')}"
-        self._set(rows[3], forward)
+        self._set('forward', forward)
+        self.note.set_markup(f'<span size="small">{GLib.markup_escape_text(texts["note"])}</span>')
+        self.note.set_visible(bool(texts['note']))
         return True
 
 
@@ -3471,7 +3471,9 @@ class EasySSHTunnelApp(Gtk.Window):
         column.set_expand(True)
         column.set_resizable(True)
         self.tunnel_view.append_column(column)
-        self.tunnel_view.set_tooltip_column(6)
+        # tooltips: the row's message, or a usage summary over the info icon
+        self.tunnel_view.set_has_tooltip(True)
+        self.tunnel_view.connect("query-tooltip", self._on_query_tooltip)
 
         # Info icon at the end of the selected or hovered row: opens the tunnel's usage
         self._hover = (None, False)  # (row path string, pointer over the icon)
@@ -3483,7 +3485,6 @@ class EasySSHTunnelApp(Gtk.Window):
         self.tunnel_view.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
         self.tunnel_view.connect("motion-notify-event", self._on_list_motion)
         self.tunnel_view.connect("leave-notify-event", lambda *_: self._set_hover(None, False))
-        self._info_windows = {}
 
         scrolled.add(self.tunnel_view)
         vbox.pack_start(scrolled, True, True, 0)
@@ -3917,14 +3918,39 @@ class EasySSHTunnelApp(Gtk.Window):
         hit = view.get_path_at_pos(int(event.x), int(event.y))
         return self._set_hover(hit[0].to_string() if hit else None, bool(hit) and hit[1] is self.info_column)
 
-    def show_info(self, config):
-        """The usage window of a tunnel; one per tunnel"""
-        window = self._info_windows.get(config.get('id'))
-        if window is None:
-            window = TunnelInfoWindow(self, config)
-            self._info_windows[config.get('id')] = window
-            window.connect("destroy", lambda *_: self._info_windows.pop(config.get('id'), None))
-        window.present()
+    def show_info(self, path):
+        """Usage of the tunnel on this row, in a popover next to its info icon"""
+        view = self.tunnel_view
+        area = view.get_cell_area(path, self.info_column)
+        x, y = view.convert_bin_window_to_widget_coords(area.x, area.y)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = x, y, area.width, area.height
+        return TunnelInfoPopover(self, self.tunnel_store[path][7], rect)
+
+    def _on_query_tooltip(self, view, x, y, keyboard, tooltip):
+        """The info icon: a short usage summary; elsewhere on a row: its message"""
+        found, x, y, model, path, treeiter = view.get_tooltip_context(x, y, keyboard)
+        if not found:
+            return False
+        # x and y are bin window coordinates here
+        hit = view.get_path_at_pos(x, y) if not keyboard else None
+        if hit and hit[1] is self.info_column:
+            texts = usage_texts(self, model[treeiter][7])
+            lines = [f"<b>Open for</b>  {texts['open']}"]
+            if texts['open'] != "Not open":
+                lines += [f"<b>Routing now</b>  {GLib.markup_escape_text(texts['routing'])}"
+                          + (f" ({GLib.markup_escape_text(texts['clients'])})" if texts['clients'] else ""),
+                          f"<b>Traffic</b>  {texts['traffic']}"]
+            lines.append('<span size="small">Click for more</span>')
+            tooltip.set_markup("\n".join(lines))
+            view.set_tooltip_cell(tooltip, path, self.info_column, None)
+            return True
+        message = model[treeiter][6]
+        if not message:
+            return False
+        tooltip.set_text(message)
+        view.set_tooltip_row(tooltip, path)
+        return True
 
     def on_list_button_press(self, view, event):
         """A click on the row that is already selected opens Edit; only the switch toggles"""
@@ -3942,7 +3968,7 @@ class EasySSHTunnelApp(Gtk.Window):
             return False
         if hit[1] is self.info_column:
             view.get_selection().select_path(hit[0])
-            self.show_info(self.tunnel_store[hit[0]][7])
+            self.show_info(hit[0])
             return True
         selected = self._selected_config()
         clicked = self.tunnel_store[hit[0]][7]
