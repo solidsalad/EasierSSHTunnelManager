@@ -265,7 +265,12 @@ class ColorMemory:
             if middle not in self.mine:
                 self.mine.append(middle)
 
+    # True while the picker is open: Your colors are saved only on its Select
+    held = False
+
     def _save(self):
+        if self.held:
+            return
         try:
             with open(self.path, 'w') as f:
                 json.dump({'recent': self.recent, 'mine': self.mine, 'rows': self.rows}, f, indent=2)
@@ -291,6 +296,21 @@ class ColorMemory:
         self._keep_row(row)
         middle = row[MIDDLE_TINT]
         self.mine = ([middle] + [c for c in self.mine if c != middle])[:self.MAX_MINE]
+        self._save()
+
+    def restore_mine(self, mine):
+        """Put Your colors back as they were (the picker was cancelled)"""
+        self.mine = list(mine)
+
+    def add_recent(self, color):
+        """A color made but not saved goes to Recent, so it is not lost"""
+        color = normalize_hex(color)
+        if color:
+            self.recent = ([color] + [c for c in self.recent if c != color])[:self.MAX_RECENT]
+
+    def release(self):
+        """The picker closed: save what it left"""
+        self.held = False
         self._save()
 
     def remove_mine(self, color):
@@ -2459,6 +2479,11 @@ class ColorPickerDialog(Gtk.Dialog):
         self.get_style_context().add_class("color-picker")
         self.add_button("Cancel", Gtk.ResponseType.CANCEL)
         self.memory = memory
+        # Your colors change for real only on Select (the big one; the editor's Select only
+        # shows the color here): nothing is saved while the picker is open, Cancel puts them back
+        memory.held = True
+        self._mine_before = list(memory.mine)
+        self._unsaved = []  # colors made in the editor since the picker opened
         self.color = normalize_hex(color) or BASE_COLORS[0]
         self.row = list(row) if row and self.color in row else memory.row_for(self.color)
         self.swatches = []
@@ -2667,11 +2692,21 @@ class ColorPickerDialog(Gtk.Dialog):
         picked = None
         if run_popup(chooser, self) == Gtk.ResponseType.OK:
             picked = as_hex(chooser.get_rgba())
+            self._unsaved.append(picked)
         else:
             self.row = before[1]
             self.choose(before[0], keep_row=True)
         chooser.destroy()
         return picked
+
+    def finish(self, selected):
+        """Select: save Your colors as they are now. Otherwise: as before the picker opened,
+        and the colors made in the editor go to Recent"""
+        if not selected:
+            self.memory.restore_mine(self._mine_before)
+            for color in self._unsaved:
+                self.memory.add_recent(color)
+        self.memory.release()
 
     @classmethod
     def _find_child(cls, widget, kind):
@@ -2904,6 +2939,7 @@ class TunnelDialog(Gtk.Dialog):
             self.tint_row = row
             self._tint_row_hint = list(row)
             self.set_color(color)
+        picker.finish(response == Gtk.ResponseType.OK)
         picker.destroy()
 
     def load_data(self, data):
@@ -4645,6 +4681,15 @@ class EasySSHTunnelApp(Gtk.Window):
             args += ['--start-tunnels', ','.join(running)]
         subprocess.Popen(args, start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.site_history.save_if_dirty()
+        # An open dialog runs its own loop, which would keep this instance (and its tray icon)
+        # alive next to the new one: cancel the dialogs, quit, and exit for sure after 3 seconds
+        for popup in reversed(list(_POPUPS)):
+            popup.response(Gtk.ResponseType.CANCEL)
+        for window in Gtk.Window.list_toplevels():
+            if isinstance(window, Gtk.Dialog) and window.get_visible():
+                window.response(Gtk.ResponseType.CANCEL)
+        GLib.timeout_add_seconds(3, lambda: os._exit(0))
         Gtk.main_quit()
 
     def _top_window(self):
