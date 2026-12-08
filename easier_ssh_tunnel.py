@@ -4023,6 +4023,8 @@ class EasySSHTunnelApp(Gtk.Window):
                 shown = item.get_visible()
                 item.set_size_request(-1, -1)
                 item.get_child().set_margin_end(0)  # the gap after a button is set in _layout_toolbar
+                if item.get_child().get_child() is not None:
+                    item.get_child().get_child().set_margin_start(0)
                 item.set_visible(True)  # a hidden widget measures 0
                 widths[name] = item.get_preferred_width()[1]
                 item.set_visible(shown)
@@ -4102,6 +4104,14 @@ class EasySSHTunnelApp(Gtk.Window):
                 item.get_child().set_margin_end(margin)
             if item.get_size_request()[0] != want:
                 item.set_size_request(want, -1)
+            # The icon sits up to TOOLBAR_EXTRA further in from the left, as in the old fixed
+            # padding; the label stays centered in the rest. Icon-only buttons stay centered.
+            content = item.get_child().get_child()
+            if content is not None:
+                inset = 0 if icons or name not in visible else \
+                    min(self.TOOLBAR_EXTRA, (sizes[name][1] - min(spare[name], cut) - sizes[name][0]) // 2)
+                if content.get_margin_start() != inset:
+                    content.set_margin_start(inset)
         # Wider than computed: the measured widths are stale (font or scale changed without a
         # signal); measure once more on the next layout
         planned = sum(item.get_size_request()[0] for item in self.toolbar_buttons.values() if item.get_visible()) \
