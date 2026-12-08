@@ -297,7 +297,9 @@ Until you acknowledge it, such a tunnel counts in the tray badge and its message
 | **Close and remove** (red) | Stops it (asks first when an ssh process outside the app holds it) and takes it out of the list |
 | **Acknowledge** (orange) | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
 
-The tray menu shows **Acknowledge external** while at least one of them is new; it acknowledges all of them.
+In the tray menu, a new one has a submenu instead of the on/off click: **✓ Acknowledge** and **✕ Close and remove** (a saved tunnel held by an outside ssh only gets ✓). Once acknowledged, its row switches it on and off like any other.
+
+Each one gets a random color (not too dark or light, away from the colors in use), which **Add to list** keeps.
 
 `kill -USR1 <pid of the app>` restarts the app with the installed version and switches the tunnels that were running back on. Stopping it asks first, then ends that ssh process, or for a forward on a shared ControlMaster connection runs `ssh -O cancel`.
 

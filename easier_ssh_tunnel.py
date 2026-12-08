@@ -46,6 +46,7 @@ import re
 import socket
 import threading
 import time
+import random
 import uuid
 from pathlib import Path
 
@@ -71,6 +72,26 @@ HEX_RE = re.compile(r'^#?([0-9a-fA-F]{6})$')
 
 # ssh options that take a value, needed to find the destination in a command line
 SSH_OPTS_WITH_ARG = set("BbcDEeFIiJLlmOoPpQRSWw")
+
+
+def random_tunnel_color(taken=()):
+    """A random color that reads well on the dark theme: any hue, saturation 55-90%, lightness
+    55-70%, redrawn (up to 30 times) while its hue is within 20 degrees of a taken color."""
+    taken_hues = []
+    for color in taken:
+        color = normalize_hex(color)
+        if color:
+            r, g, b = (int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+            hue, _lightness, saturation = colorsys.rgb_to_hls(r, g, b)
+            if saturation > 0.15:  # greys have no hue to keep away from
+                taken_hues.append(hue)
+    hue = random.random()
+    for _ in range(30):
+        if all(min(abs(hue - t), 1 - abs(hue - t)) >= 20 / 360 for t in taken_hues):
+            break
+        hue = random.random()
+    r, g, b = colorsys.hls_to_rgb(hue, random.uniform(0.55, 0.70), random.uniform(0.55, 0.90))
+    return '#{:02x}{:02x}{:02x}'.format(*(round(v * 255) for v in (r, g, b)))
 
 
 def normalize_hex(value):
@@ -1798,6 +1819,31 @@ def tray_available():
         return reply.unpack()[0]
     except GLib.Error:
         return False
+
+
+def mark_pixbuf(mark, hex_color, size=16):
+    """Round swatch in hex_color with a white check ('check') or cross ('cross') for menus"""
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    ctx = cairo.Context(surface)
+    rgba = Gdk.RGBA()
+    rgba.parse(hex_color)
+    ctx.set_source_rgba(rgba.red, rgba.green, rgba.blue, 1.0)
+    ctx.arc(size / 2, size / 2, size / 2 - 0.5, 0, 6.2832)
+    ctx.fill()
+    ctx.set_source_rgb(1, 1, 1)
+    ctx.set_line_width(size * 0.14)
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    if mark == 'check':
+        ctx.move_to(size * 0.27, size * 0.53)
+        ctx.line_to(size * 0.44, size * 0.70)
+        ctx.line_to(size * 0.74, size * 0.33)
+    else:
+        for (x1, y1), (x2, y2) in (((0.32, 0.32), (0.68, 0.68)), ((0.68, 0.32), (0.32, 0.68))):
+            ctx.move_to(size * x1, size * y1)
+            ctx.line_to(size * x2, size * y2)
+    ctx.stroke()
+    return Gdk.pixbuf_get_from_surface(surface, 0, 0, size, size)
 
 
 def color_dot_pixbuf(hex_color, size=16):
@@ -3789,7 +3835,9 @@ class EasySSHTunnelApp(Gtk.Window):
             fields = self._config_from_external(entry)
             config = by_port.get(entry['port'])
             if config is None:
-                fields.update(ConfigManager.new_tunnel_fields(self.tunnels_config + session), external=True)
+                # a random color, not too dark or light, away from the colors in use
+                fields.update(id=ConfigManager.new_tunnel_fields(self.tunnels_config)['id'], external=True,
+                              color=random_tunnel_color([c.get('color') for c in self.tunnels_config + session]))
                 session.append(fields)
                 by_port[entry['port']] = fields
                 changed = True
@@ -3829,9 +3877,10 @@ class EasySSHTunnelApp(Gtk.Window):
         if self.app_indicator:
             self.app_indicator.update_menu_status()
 
-    def on_acknowledge_external(self, widget):
-        """The selected outside tunnel stops counting in the tray badge while its ssh process runs"""
-        config = self._selected_config()
+    def on_acknowledge_external(self, widget, config=None):
+        """The outside tunnel (default: the selected one) stops counting in the tray badge while its
+        ssh process runs"""
+        config = config or self._selected_config()
         key = self._new_external_key(config) if config else None
         if not key:
             return
@@ -3840,10 +3889,10 @@ class EasySSHTunnelApp(Gtk.Window):
         self._after_acknowledge()
         self.show_message(f"Acknowledged '{config.get('name')}'")
 
-    def on_close_external(self, widget):
-        """Close the selected session tunnel (asks first when an ssh process outside the app holds
-        it) and take it out of the list"""
-        config = self._selected_config()
+    def on_close_external(self, widget, config=None):
+        """Close a session tunnel (default: the selected one; asks first when an ssh process outside
+        the app holds it) and take it out of the list"""
+        config = config or self._selected_config()
         if not config or not config.get('external'):
             return
         tunnel_id = config['id']
@@ -5184,6 +5233,9 @@ class SSHTunnelIndicator:
 
         # saved tunnels, then the ones opened outside the app while they are open
         tunnels = self.tunnels_config + getattr(self.window, 'external_configs', [])
+        # A new outside tunnel (nobody acknowledged it) gets a submenu instead of the on/off click:
+        # Acknowledge, and Close and remove for a session tunnel. Acknowledged, it toggles again.
+        self.menu_new_ids = self._new_ids()
         if tunnels:
             for config in tunnels:
                 _, label_text = self._menu_label(config)
@@ -5191,7 +5243,22 @@ class SSHTunnelIndicator:
                 menu_item = Gtk.ImageMenuItem(label=label_text)
                 menu_item.set_image(Gtk.Image.new_from_pixbuf(color_dot_pixbuf(config.get('color'))))
                 menu_item.set_always_show_image(True)
-                menu_item.connect("activate", self.toggle_tunnel, config)
+                if config.get('id') in self.menu_new_ids:
+                    actions = Gtk.Menu()
+                    entries = [("\u2713  Acknowledge", mark_pixbuf('check', COLOR_ORANGE), self.acknowledge_tunnel)]
+                    if config.get('external'):
+                        entries.append(("\u2715  Close and remove", mark_pixbuf('cross', COLOR_RED),
+                                        self.close_and_remove))
+                    for label, pixbuf, handler in entries:
+                        entry = Gtk.ImageMenuItem(label=label)
+                        entry.set_image(Gtk.Image.new_from_pixbuf(pixbuf))
+                        entry.set_always_show_image(True)
+                        entry.connect("activate", handler, config)
+                        actions.append(entry)
+                    actions.show_all()
+                    menu_item.set_submenu(actions)
+                else:
+                    menu_item.connect("activate", self.toggle_tunnel, config)
                 menu_item.show_all()
                 self.menu.append(menu_item)
                 self.tunnel_menu_items[config.get('id')] = (menu_item, config)
@@ -5205,12 +5272,6 @@ class SSHTunnelIndicator:
         separator.show()
         self.menu.append(separator)
 
-        # Only while a tunnel opened outside the app is new; update_menu_status shows and hides it
-        self.acknowledge_item = Gtk.MenuItem(label="Acknowledge external")
-        self.acknowledge_item.connect("activate", self.acknowledge_external)
-        self.acknowledge_item.set_no_show_all(True)
-        self.acknowledge_item.set_visible(getattr(self.window, 'outside_count', 0) > 0)
-        self.menu.append(self.acknowledge_item)
 
         # The tray reports a click on a row without the mouse button, so a right click on a tunnel
         # cannot open its terminal: every button toggles. The ssh sessions get their own submenu.
@@ -5261,8 +5322,17 @@ class SSHTunnelIndicator:
                                     str(self.badge_dir), name, count, BADGE_RED,
                                     hue=ICON_HUES.get(state))
 
+    def _new_ids(self):
+        """Tunnels in the menu that an ssh process outside the app holds and nobody acknowledged"""
+        window = self.window
+        return {c.get('id') for c in self.tunnels_config + getattr(window, 'external_configs', [])
+                if window._new_external_key(c)}
+
     def update_menu_status(self):
-        """Update menu status indicators periodically without rebuilding menu"""
+        """Update menu status indicators periodically; rebuild the menu when a tunnel turns new
+        or gets acknowledged, since that changes its row (submenu or on/off click)"""
+        if self._new_ids() != getattr(self, 'menu_new_ids', set()):
+            self.build_menu()
         any_running = False
         stopped = connecting = 0
         for menu_item, config in getattr(self, 'tunnel_menu_items', {}).values():
@@ -5275,9 +5345,6 @@ class SSHTunnelIndicator:
                 menu_item.set_label(label_text)
         # tunnels opened outside the app that nobody acknowledged
         external = getattr(self.window, 'outside_count', 0)
-        item = getattr(self, 'acknowledge_item', None)
-        if item is not None and item.get_visible() != (external > 0):
-            item.set_visible(external > 0)
         started = sum(1 for c in self.tunnels_config if c.get('id') in self.tunnel_manager.wanted)
 
         if getattr(self, 'all_item', None) is not None:
@@ -5346,9 +5413,17 @@ class SSHTunnelIndicator:
         self.window.update_status()
         self.update_menu_status()
 
-    def acknowledge_external(self, widget):
-        """Acknowledge every tunnel opened outside the app: the badge stops counting them"""
-        self.window.acknowledge_all_external()
+    def acknowledge_tunnel(self, widget, config):
+        """Acknowledge one outside tunnel: out of the badge, and its row toggles again"""
+        self.window.on_acknowledge_external(None, config)
+
+    def close_and_remove(self, widget, config):
+        """Close a session tunnel and take it out of the list; asks first in the window when an
+        ssh process outside the app holds it"""
+        if self.tunnel_manager.status(config)[0] == "External":
+            self.show_main_window()
+            self.window.window_select(config.get('id'))
+        self.window.on_close_external(None, config)
 
     def open_terminal(self, widget, config):
         """Open an ssh session to the tunnel's host in the default terminal; the tunnel stays as it is"""
