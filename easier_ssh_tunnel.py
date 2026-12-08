@@ -3503,7 +3503,15 @@ class EasySSHTunnelApp(Gtk.Window):
             toolbar.insert(button, position)
             self.toolbar_buttons[label] = button
 
-        vbox.pack_start(toolbar, False, False, 0)
+        # The toolbar scrolls sideways when the window is narrower than it, so the window fits
+        # small screens; the list below scrolls on its own
+        self.toolbar = toolbar
+        toolbar_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                                            vscrollbar_policy=Gtk.PolicyType.NEVER)
+        toolbar_scroll.set_propagate_natural_width(True)
+        self.toolbar_scroll = toolbar_scroll
+        toolbar_scroll.add(toolbar)
+        vbox.pack_start(toolbar_scroll, False, False, 0)
 
         # Edit, Duplicate and Remove swap with the outside tunnel buttons: each pair keeps one width,
         # so the buttons to their right do not move. show_all() must not show the hidden half.
@@ -3609,6 +3617,8 @@ class EasySSHTunnelApp(Gtk.Window):
         # Status bar
         self.statusbar = Gtk.Statusbar()
         vbox.pack_start(self.statusbar, False, False, 0)
+
+        self._fit_to_screen()
 
         # Load saved tunnels
         self.refresh_tunnel_list()
@@ -3886,6 +3896,17 @@ class EasySSHTunnelApp(Gtk.Window):
         icon.set_pixel_size(16)
         icon.get_style_context().add_class("toolbar-button-icon")
         return icon
+
+    def _fit_to_screen(self):
+        """Open as wide as the toolbar and 420 px tall, but never larger than the screen"""
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor() or display.get_monitor(0)
+        if monitor is None:
+            return
+        area = monitor.get_workarea()
+        # the window takes the toolbar's natural width, at most the screen's
+        self.toolbar_scroll.set_max_content_width(area.width - 2 * self.get_border_width() - 40)
+        self.set_default_size(-1, min(420, area.height - 80))
 
     def on_window_delete(self, widget, event):
         """Handle window close - hide instead of quit when using indicator"""
