@@ -79,7 +79,7 @@
   - One item to start all tunnels, or stop all when any runs
   - A desktop notification when a tunnel stops unexpectedly
   - The icon shows the state: white when nothing is started, green when every started tunnel runs, orange when some of them stopped, red when all of them stopped
-  - A red badge on the icon counts the notifications: stopped tunnels and tunnels opened outside the app
+  - A red badge on the icon counts the notifications: stopped tunnels and tunnels opened outside the app that you did not acknowledge yet
   - "Manage Tunnels..." option to open the full configuration GUI
 
 - **Multiple Tunnel Types:**
@@ -93,7 +93,7 @@
   - Start all or stop all tunnels at once
   - View tunnel status in real-time, with the last ssh error (for example a port that is already in use) in the Messages column
   - Open an interactive ssh session to a tunnel's host in the default terminal
-  - Detect tunnels opened outside the app (a plain `ssh -D/-L` in a terminal, or a forward on a shared ControlMaster connection) and add them to the list
+  - Tunnels opened outside the app (a plain `ssh -D/-L` in a terminal, or a forward on a shared ControlMaster connection) appear in the list as External while they are open; select one to **Keep** it as a permanent entry or **Acknowledge** it, which clears it from the tray badge
   - Duplicate a tunnel with the next free port and a neighbouring shade of its color
   - Export SOCKS tunnels to ZeroOmega, optionally with auto switch rules learned per tunnel
   - Persistent configuration storage
@@ -287,7 +287,17 @@ To know which sites you open without a tunnel, the app reads the local history o
 
 ### Tunnels Opened Outside the App
 
-Every 5 seconds the app looks for local ports held by `ssh` processes it did not start. New ones appear in a bar above the list: **Review** opens a dialog to add them, **Ignore** hides them. A tunnel in the list whose port is held this way shows as **External**. Stopping it asks first, then ends that ssh process, or for a forward on a shared ControlMaster connection runs `ssh -O cancel`.
+Every 5 seconds the app looks for local ports held by `ssh` processes it did not start. A tunnel in the list whose port is held this way shows as **External**. One on a port that no saved tunnel uses is added to the list (and the tray menu) as **External** for as long as it is open, and leaves the list when its ssh process stops.
+
+Until you acknowledge it, such a tunnel counts in the tray badge, its message starts with **New**, and a bar below the list names it. Select it in the list and the bar offers:
+
+| Button | Effect |
+|---|---|
+| **Keep** | Saves it as a permanent tunnel entry (also acknowledges it) |
+| **Acknowledge** | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
+| **Acknowledge all** (shown while nothing such is selected) | Acknowledges every tunnel opened outside the app that is open now |
+
+Edit, Duplicate and Remove apply to saved tunnels only. Stopping it asks first, then ends that ssh process, or for a forward on a shared ControlMaster connection runs `ssh -O cancel`.
 
 ### Adding a Tunnel
 

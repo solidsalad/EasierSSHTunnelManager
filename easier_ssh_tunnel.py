@@ -3042,19 +3042,31 @@ class EasySSHTunnelApp(Gtk.Window):
 
         vbox.pack_start(toolbar, False, False, 0)
 
-        # Shown when the automatic scan finds tunnels opened outside the app
+        # Below the list: shown while tunnels opened outside the app are new (nobody acknowledged
+        # them) or while one of them is selected. Keep and Acknowledge act on the selected one.
         self.scan_bar = Gtk.InfoBar()
         self.scan_bar.set_message_type(Gtk.MessageType.INFO)
-        self.scan_bar.add_button("Review", Gtk.ResponseType.OK)
-        self.scan_bar.add_button("Ignore", Gtk.ResponseType.CLOSE)
+        self.bar_buttons = {
+            self.BAR_KEEP: self.scan_bar.add_button("Keep", self.BAR_KEEP),
+            self.BAR_ACKNOWLEDGE: self.scan_bar.add_button("Acknowledge", self.BAR_ACKNOWLEDGE),
+            self.BAR_ACKNOWLEDGE_ALL: self.scan_bar.add_button("Acknowledge all", self.BAR_ACKNOWLEDGE_ALL),
+        }
+        self.bar_buttons[self.BAR_KEEP].set_tooltip_text("Save this tunnel as a permanent entry")
+        self.bar_buttons[self.BAR_ACKNOWLEDGE].set_tooltip_text(
+            "Mark it as seen: it no longer counts in the tray badge while this ssh process runs")
         self.scan_bar.connect("response", self.on_scan_bar_response)
         self.scan_label = Gtk.Label(xalign=0)
         self.scan_label.set_line_wrap(True)
         self.scan_bar.get_content_area().add(self.scan_label)
         self.scan_bar.set_no_show_all(True)
         self.scan_bar.get_content_area().show_all()
-        self.ignored_external = set()  # (port, pid) the user dismissed
-        vbox.pack_start(self.scan_bar, False, False, 0)
+        # (port, pid) of outside ssh tunnels the user acknowledged or kept, while they are open
+        self.acknowledged = {(str(port), int(pid))
+                             for port, pid in self.settings.get('acknowledged_external', [])}
+        # Tunnels opened outside the app on a port no saved tunnel uses: listed while they are open
+        self.external_configs = []
+        self.new_external = []  # PortScanner entries nobody acknowledged
+        self.outside_count = 0
 
         # Tunnel list
         scrolled = Gtk.ScrolledWindow()
@@ -3116,6 +3128,7 @@ class EasySSHTunnelApp(Gtk.Window):
 
         scrolled.add(self.tunnel_view)
         vbox.pack_start(scrolled, True, True, 0)
+        vbox.pack_start(self.scan_bar, False, False, 0)
 
         # Status bar
         self.statusbar = Gtk.Statusbar()
@@ -3401,7 +3414,7 @@ class EasySSHTunnelApp(Gtk.Window):
             local_port = config.get('local_port', '-')
         user = config.get('ssh_user')
         ssh_host = f"{user}@{config.get('ssh_host')}" if user else config.get('ssh_host', '')
-        status, status_color, message = self.tunnel_manager.status(config)
+        status, status_color, message = self._status(config)
         return [config.get('name', ''),
                 config.get('type', 'local').capitalize(),
                 ssh_host,
@@ -3418,7 +3431,7 @@ class EasySSHTunnelApp(Gtk.Window):
         selected = self._selected_config()
         selected_id = selected.get('id') if selected else None
         self.tunnel_store.clear()
-        for config in self.tunnels_config:
+        for config in self.tunnels_config + self.external_configs:
             treeiter = self.tunnel_store.append(self._row_values(config))
             if selected_id and config.get('id') == selected_id:
                 self.tunnel_view.get_selection().select_iter(treeiter)
@@ -3430,7 +3443,7 @@ class EasySSHTunnelApp(Gtk.Window):
             self.refresh_direct_hosts()
         last = self.__dict__.setdefault('_last_status', {})
         for row in self.tunnel_store:
-            status, status_color, message = self.tunnel_manager.status(row[7])
+            status, status_color, message = self._status(row[7])
             tunnel_id = row[7].get('id')
             if status == "Stopped" and tunnel_id in last and last[tunnel_id] != "Stopped":
                 desktop_notify(f"Tunnel '{row[7].get('name', '')}' stopped",
@@ -3440,6 +3453,26 @@ class EasySSHTunnelApp(Gtk.Window):
             if (row[4], row[5], row[6], row[8]) != (status, status_color, message, switch_on):
                 row[4], row[5], row[6], row[8] = status, status_color, message, switch_on
         return True
+
+    def _status(self, config):
+        """tunnel_manager.status, with "New" in the message of an outside tunnel nobody acknowledged"""
+        status, status_color, message = self.tunnel_manager.status(config)
+        if status == "External" and self._new_external_key(config):
+            message = f"New: {message}"
+        return status, status_color, message
+
+    def _new_external_key(self, config):
+        """(port, pid) of the outside ssh process on this tunnel's port when nobody acknowledged
+        it yet, else None"""
+        if self.tunnel_manager.status(config)[0] != "External":
+            return None
+        port = tunnel_port(config)
+        owner = self.tunnel_manager.port_owner(port) or {}
+        key = (port, owner.get('pid', 0))
+        return None if key in self.acknowledged else key
+
+    def _save_acknowledged(self):
+        self.settings.set('acknowledged_external', sorted([port, pid] for port, pid in self.acknowledged))
 
     def _selected_config(self):
         if not hasattr(self, 'tunnel_view'):
@@ -3523,7 +3556,7 @@ class EasySSHTunnelApp(Gtk.Window):
     def on_duplicate_tunnel(self, widget):
         """Open Add prefilled with the selected tunnel, a free port and a lighter or darker color"""
         config = self._selected_config()
-        if not config:
+        if not config or config.get('external'):
             return
         copy = json.loads(json.dumps(config))
         copy.pop('id', None)
@@ -3542,6 +3575,9 @@ class EasySSHTunnelApp(Gtk.Window):
         config = self._selected_config()
         if not config:
             self.show_error("Please select a tunnel to edit")
+            return
+        if config.get('external'):
+            self.show_message(f"'{config.get('name')}' was opened outside the app: Keep saves it as a tunnel you can edit")
             return
 
         dialog = TunnelDialog(self, config, self.color_memory)
@@ -3571,6 +3607,8 @@ class EasySSHTunnelApp(Gtk.Window):
         if not config:
             self.show_error("Please select a tunnel to remove")
             return
+        if config.get('external'):
+            return
         tunnel_id = config.get('id')
         running = self.tunnel_manager.is_running(tunnel_id)
         ask = Gtk.MessageDialog(parent=self._top_window(), flags=0, message_type=Gtk.MessageType.WARNING,
@@ -3594,6 +3632,9 @@ class EasySSHTunnelApp(Gtk.Window):
         config = self._selected_config()
         if not config:
             self.show_error("Please select a tunnel to start")
+            return
+        if config.get('external'):
+            self.show_message(f"'{config.get('name')}' was opened outside the app and is not open anymore")
             return
         success, message = self.tunnel_manager.start_tunnel(config.get('id'), config)
         if success:
@@ -3668,37 +3709,134 @@ class EasySSHTunnelApp(Gtk.Window):
         if self.app_indicator:
             self.app_indicator.update_menu_status()
 
-    def _new_external(self):
-        """Outside tunnels that are not in the list and not dismissed"""
-        known_ports = {tunnel_port(c) for c in self.tunnels_config}
-        return [e for e in self.tunnel_manager.scanner.external_tunnels(self.tunnel_manager.own_pids())
-                if e['port'] not in known_ports and (e['port'], e['pid']) not in self.ignored_external]
+    @staticmethod
+    def _config_from_external(entry):
+        """Tunnel settings for an ssh tunnel opened outside the app (PortScanner.external_tunnels entry)"""
+        return {
+            'name': f"{entry['host']} :{entry['port']}",
+            'type': entry['type'],
+            'ssh_user': entry['user'],
+            'ssh_host': entry['host'],
+            'ssh_port': entry['ssh_port'],
+            'local_port': entry['port'],
+            'remote_host': entry['remote_host'],
+            'remote_port': entry['remote_port'],
+        }
 
     def auto_scan(self):
-        found = self._new_external()
-        self.outside_count = len(found)
-        if found:
-            ports = ", ".join(f"{e['port']} ({e['host']})" for e in found)
-            self.scan_label.set_text(f"Found {len(found)} tunnel(s) opened outside the app: {ports}")
-            self.scan_bar.show()
-        else:
-            self.scan_bar.hide()
+        """List tunnels opened outside the app while they are open; count the ones nobody acknowledged"""
+        found = self.tunnel_manager.scanner.external_tunnels(self.tunnel_manager.own_pids())
+        open_keys = {(e['port'], e['pid']) for e in found}
+        if self.acknowledged - open_keys:
+            # closed since: a new ssh process on that port is new again
+            self.acknowledged &= open_keys
+            self._save_acknowledged()
+
+        known_ports = {tunnel_port(c) for c in self.tunnels_config}
+        listed = [e for e in found if e['port'] not in known_ports]
+        if [(e['port'], e['pid']) for e in listed] != \
+                [(c['local_port'], c['pid']) for c in self.external_configs]:
+            self.external_configs = [dict(self._config_from_external(e), id=f"external-{e['port']}-{e['pid']}",
+                                          pid=e['pid'], external=True) for e in listed]
+            self.refresh_tunnel_list()
+            if self.app_indicator is not None and getattr(self.app_indicator, 'menu', None) is not None:
+                self.app_indicator.build_menu()
+
+        self.new_external = [e for e in found if (e['port'], e['pid']) not in self.acknowledged]
+        self.outside_count = len(self.new_external)
+        self.on_selection_changed()
         return True
 
-    def on_scan_bar_response(self, bar, response):
-        if response == Gtk.ResponseType.OK:
-            self.on_scan(None)
+    # Responses of the buttons in the bar below the list
+    BAR_KEEP, BAR_ACKNOWLEDGE, BAR_ACKNOWLEDGE_ALL = 1, 2, 3
+
+    def _update_external_bar(self):
+        """About the selected outside tunnel when one is selected, else about the new ones"""
+        selected = self._selected_config()
+        new_key = self._new_external_key(selected) if selected else None
+        keep = bool(selected and selected.get('external'))
+        if keep or new_key:
+            owner = self.tunnel_manager.port_owner(tunnel_port(selected)) or {}
+            text = f"'{selected.get('name')}' was opened outside the app (ssh pid {owner.get('pid', '?')})."
+            if keep:
+                text += " It stays in the list while it is open; Keep saves it as a tunnel."
+            buttons = {self.BAR_KEEP: keep, self.BAR_ACKNOWLEDGE: bool(new_key), self.BAR_ACKNOWLEDGE_ALL: False}
+        elif self.new_external:
+            ports = ", ".join(f"{e['port']} ({e['host']})" for e in self.new_external)
+            text = (f"{len(self.new_external)} new tunnel(s) opened outside the app: {ports}. "
+                    "Select one in the list to keep or acknowledge it.")
+            buttons = {self.BAR_KEEP: False, self.BAR_ACKNOWLEDGE: False, self.BAR_ACKNOWLEDGE_ALL: True}
         else:
-            self.ignored_external.update((e['port'], e['pid']) for e in self._new_external())
+            self.scan_bar.hide()
+            return
+        if self.scan_label.get_text() != text:
+            self.scan_label.set_text(text)
+        for response, visible in buttons.items():
+            self.bar_buttons[response].set_visible(visible)
+        self.scan_bar.show()
+
+    def on_scan_bar_response(self, bar, response):
+        if response == self.BAR_KEEP:
+            self.on_keep_external(None)
+        elif response == self.BAR_ACKNOWLEDGE:
+            self.on_acknowledge_external(None)
+        elif response == self.BAR_ACKNOWLEDGE_ALL:
+            # every outside tunnel open now stops counting in the tray badge
+            found = self.tunnel_manager.scanner.external_tunnels(self.tunnel_manager.own_pids())
+            self.acknowledged.update((e['port'], e['pid']) for e in found)
+            self._save_acknowledged()
+            self._after_acknowledge()
+
+    def _after_acknowledge(self):
         self.auto_scan()
+        self.update_status()
+        if self.app_indicator:
+            self.app_indicator.update_menu_status()
+
+    def on_acknowledge_external(self, widget):
+        """The selected outside tunnel stops counting in the tray badge while its ssh process runs"""
+        config = self._selected_config()
+        key = self._new_external_key(config) if config else None
+        if not key:
+            return
+        self.acknowledged.add(key)
+        self._save_acknowledged()
+        self._after_acknowledge()
+        self.show_message(f"Acknowledged '{config.get('name')}'")
+
+    def on_keep_external(self, widget):
+        """Save the selected outside tunnel as a permanent entry"""
+        config = self._selected_config()
+        if not config or not config.get('external'):
+            return
+        saved = {k: v for k, v in config.items() if k not in ('id', 'pid', 'external')}
+        saved.update(ConfigManager.new_tunnel_fields(self.tunnels_config))
+        if saved['type'] == 'local' and not saved['remote_host']:
+            self.tunnel_manager.messages[saved['id']] = \
+                "remote host/port unknown (shared ssh connection), set them via Edit"
+        self.tunnels_config.append(saved)
+        self.acknowledged.add((saved['local_port'], config['pid']))
+        self._save_acknowledged()
+        self.external_configs = [c for c in self.external_configs if c.get('id') != config.get('id')]
+        self._tunnels_changed()
+        self.window_select(saved['id'])
+        self._after_acknowledge()
+        self.show_message(f"Saved '{saved['name']}'; it shows as External until its ssh process stops")
 
     # Toolbar buttons that act on the selected tunnel
     SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
+    # Toolbar buttons for saved tunnels only
+    SAVED_BUTTONS = ("Edit", "Duplicate", "Remove")
 
-    def on_selection_changed(self, selection):
+    def on_selection_changed(self, selection=None):
         selected = self._selected_config()
+        external = bool(selected and selected.get('external'))
         for name in self.SELECTION_BUTTONS:
             self.toolbar_buttons[name].set_sensitive(selected is not None)
+        for name in self.SAVED_BUTTONS:
+            self.toolbar_buttons[name].set_sensitive(selected is not None and not external)
+        if hasattr(self, 'scan_label'):
+            self._update_external_bar()
 
 
     # Choices in the dialog for Terminal on a tunnel that is not open
@@ -4574,82 +4712,6 @@ class EasySSHTunnelApp(Gtk.Window):
             self._mount_users.pop(str(point), None)
             self.show_message(f"Unmounted {point}")
 
-    def on_scan(self, widget):
-        """List tunnels opened outside this app and offer to add them"""
-        found = self.tunnel_manager.scanner.external_tunnels(self.tunnel_manager.own_pids())
-        known_ports = {tunnel_port(c) for c in self.tunnels_config}
-
-        dialog = Gtk.Dialog(title="Tunnels opened outside the app", transient_for=self._top_window(), flags=0)
-        dialog.add_buttons(Gtk.STOCK_CLOSE, Gtk.ResponseType.CLOSE,
-                           "Add selected", Gtk.ResponseType.OK)
-        dialog.set_default_size(820, 300)
-        box = dialog.get_content_area()
-        box.set_spacing(6)
-        for margin in ("top", "bottom", "start", "end"):
-            getattr(box, f"set_margin_{margin}")(12)
-
-        if not found:
-            box.pack_start(Gtk.Label(label="No ssh tunnels found outside this app.", xalign=0),
-                           False, False, 0)
-            dialog.set_response_sensitive(Gtk.ResponseType.OK, False)
-        # add, port, type, host, pid, command, in_list, entry
-        store = Gtk.ListStore(bool, str, str, str, str, str, bool, object)
-        for entry in found:
-            in_list = entry['port'] in known_ports
-            host = f"{entry['user']}@{entry['host']}" if entry['user'] else entry['host']
-            store.append([not in_list, entry['port'], entry['type'], host, str(entry['pid']),
-                          entry['command'] + ("   (already in list)" if in_list else ""),
-                          not in_list, entry])
-        view = Gtk.TreeView(model=store)
-        view.get_style_context().add_class("tunnel-list")
-        toggle = Gtk.CellRendererToggle()
-
-        def on_toggled(renderer, path):
-            if store[path][6]:
-                store[path][0] = not store[path][0]
-        toggle.connect("toggled", on_toggled)
-        view.append_column(Gtk.TreeViewColumn("Add", toggle, active=0, activatable=6))
-        for title, index in (("Port", 1), ("Type", 2), ("Host", 3), ("PID", 4)):
-            view.append_column(Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=index))
-        renderer = Gtk.CellRendererText()
-        renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
-        renderer.set_property("foreground", COLOR_DIM)
-        column = Gtk.TreeViewColumn("Command", renderer, text=5)
-        column.set_expand(True)
-        view.append_column(column)
-        view.set_tooltip_column(5)
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.add(view)
-        box.pack_start(scrolled, True, True, 0)
-        dialog.show_all()
-
-        added = 0
-        if run_popup(dialog, dialog.get_transient_for()) == Gtk.ResponseType.OK:
-            for row in store:
-                if not (row[0] and row[6]):
-                    continue
-                entry = row[7]
-                config = {
-                    'name': f"{entry['host']} :{entry['port']}",
-                    'type': entry['type'],
-                    'ssh_user': entry['user'],
-                    'ssh_host': entry['host'],
-                    'ssh_port': entry['ssh_port'],
-                    'local_port': entry['port'],
-                    'remote_host': entry['remote_host'],
-                    'remote_port': entry['remote_port'],
-                }
-                config.update(ConfigManager.new_tunnel_fields(self.tunnels_config))
-                if entry['type'] == 'local' and not entry['remote_host']:
-                    self.tunnel_manager.messages[config['id']] = \
-                        "remote host/port unknown (shared ssh connection), set them via Edit"
-                self.tunnels_config.append(config)
-                added += 1
-        dialog.destroy()
-        if added:
-            self._tunnels_changed()
-            self.show_message(f"Added {added} tunnel(s); they show as External until stopped")
-
     def on_import_command(self, widget):
         """Import SSH commands (supports multiple commands, one per line)"""
         dialog = Gtk.Dialog(
@@ -5059,8 +5121,10 @@ class SSHTunnelIndicator:
         # Store references to tunnel menu items for status updates
         self.tunnel_menu_items = {}
 
-        if self.tunnels_config:
-            for config in self.tunnels_config:
+        # saved tunnels, then the ones opened outside the app while they are open
+        tunnels = self.tunnels_config + getattr(self.window, 'external_configs', [])
+        if tunnels:
+            for config in tunnels:
                 _, label_text = self._menu_label(config)
                 # GNOME Shell draws the image on the right: the tunnel's exact color
                 menu_item = Gtk.ImageMenuItem(label=label_text)
@@ -5082,10 +5146,10 @@ class SSHTunnelIndicator:
 
         # The tray reports a click on a row without the mouse button, so a right click on a tunnel
         # cannot open its terminal: every button toggles. The ssh sessions get their own submenu.
-        if self.tunnels_config:
+        if tunnels:
             terminal_item = Gtk.MenuItem(label="Open terminal")
             terminal_menu = Gtk.Menu()
-            for config in self.tunnels_config:
+            for config in tunnels:
                 entry = Gtk.ImageMenuItem(label=config.get('name', 'Unknown'))
                 entry.set_image(Gtk.Image.new_from_pixbuf(color_dot_pixbuf(config.get('color'))))
                 entry.set_always_show_image(True)
@@ -5132,17 +5196,17 @@ class SSHTunnelIndicator:
     def update_menu_status(self):
         """Update menu status indicators periodically without rebuilding menu"""
         any_running = False
-        stopped = external = connecting = 0
+        stopped = connecting = 0
         for menu_item, config in getattr(self, 'tunnel_menu_items', {}).values():
             status, label_text = self._menu_label(config)
             if status in ON_STATUSES:
                 any_running = True
             stopped += status == "Stopped"
-            external += status == "External"
             connecting += status == "Connecting"
             if menu_item.get_label() != label_text:
                 menu_item.set_label(label_text)
-        external += getattr(self.window, 'outside_count', 0)
+        # tunnels opened outside the app that nobody acknowledged in the window
+        external = getattr(self.window, 'outside_count', 0)
         started = sum(1 for c in self.tunnels_config if c.get('id') in self.tunnel_manager.wanted)
 
         if getattr(self, 'all_item', None) is not None:
@@ -5153,7 +5217,7 @@ class SSHTunnelIndicator:
         # Icon color: green when every started tunnel runs, yellow while one is still connecting,
         # orange when some of them stopped, red when all of them stopped, white when none is
         # started. The red badge counts the
-        # notifications: stopped tunnels and tunnels opened outside the app.
+        # notifications: stopped tunnels and new tunnels opened outside the app.
         if stopped and stopped >= started:
             state = 'red'
         elif stopped:
@@ -5172,7 +5236,7 @@ class SSHTunnelIndicator:
         if connecting:
             parts.append(f"{connecting} tunnel(s) connecting")
         if external:
-            parts.append(f"{external} tunnel(s) opened outside the app")
+            parts.append(f"{external} new tunnel(s) opened outside the app")
         description = "; ".join(parts) or APP_NAME
         if icon != self.current_icon:
             self.indicator.set_icon_full(icon, description)
