@@ -301,6 +301,8 @@ In the tray menu, a new one has a submenu instead of the on/off click: **✓ Ack
 
 Each one gets a random color (not too dark or light, away from the colors in use), which **Add to list** keeps.
 
+**Settings > Colors > Generate colors** (on by default) switches this off: tunnels opened outside the app are then grey (`#474747`), and tunnels you create, import or add to the list green (`#4e9c4e`). With it on, new tunnels take the next palette color.
+
 `kill -USR1 <pid of the app>` restarts the app with the installed version and switches the tunnels that were running back on. Stopping it asks first, then ends that ssh process, or for a forward on a shared ControlMaster connection runs `ssh -O cancel`.
 
 ### Adding a Tunnel

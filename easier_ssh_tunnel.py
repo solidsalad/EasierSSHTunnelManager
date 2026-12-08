@@ -68,6 +68,10 @@ ON_STATUSES = ("Running", "Connecting", "External")
 TUNNEL_PALETTE = ["#7eb26d", "#eab839", "#6ed0e0", "#ef843c",
                   "#e24d42", "#1f78c1", "#ba43a9", "#705da0"]
 
+# Colors with "Generate colors" off in Settings
+PLAIN_NEW_COLOR = "#4e9c4e"       # tunnels you create, import or add to the list
+PLAIN_EXTERNAL_COLOR = "#474747"  # tunnels opened outside the app
+
 HEX_RE = re.compile(r'^#?([0-9a-fA-F]{6})$')
 
 # ssh options that take a value, needed to find the destination in a command line
@@ -2839,6 +2843,18 @@ class SettingsDialog(Gtk.Dialog):
                               self._button("Export\u2026", lambda: app.on_export_zeroomega(None))))
         content.pack_start(actions, False, False, 0)
 
+        # Colors
+        content.pack_start(self._heading("Colors"), False, False, 12)
+        colors = self._group()
+        self.colors_switch = Gtk.Switch(active=app.auto_colors(), valign=Gtk.Align.CENTER)
+        self.colors_switch.connect("notify::active", lambda sw, _p: app.set_auto_colors(sw.get_active()))
+        colors.add(self._row("applications-graphics-symbolic", "Generate colors",
+                             "On: a new tunnel takes the next palette color, a tunnel opened outside "
+                             f"the app a random one. Off: new tunnels are green ({PLAIN_NEW_COLOR}), "
+                             f"tunnels opened outside the app grey ({PLAIN_EXTERNAL_COLOR})",
+                             self.colors_switch))
+        content.pack_start(colors, False, False, 0)
+
         # Updates
         content.pack_start(self._heading("Updates"), False, False, 12)
         updates = self._group()
@@ -3573,7 +3589,31 @@ class EasySSHTunnelApp(Gtk.Window):
         model, treeiter = self.tunnel_view.get_selection().get_selected()
         return model[treeiter][7] if treeiter else None
 
+    def auto_colors(self):
+        """Settings > Generate colors (on by default)"""
+        return bool(self.settings.get('auto_colors', True))
+
+    def set_auto_colors(self, on):
+        self.settings.set('auto_colors', bool(on))
+
+    def _new_tunnel_color(self):
+        """Color for a tunnel you create, import or add to the list"""
+        if self.auto_colors():
+            return ConfigManager.new_tunnel_fields(self.tunnels_config)['color']
+        return PLAIN_NEW_COLOR
+
+    def _external_color(self, session):
+        """Color for a tunnel opened outside the app"""
+        if self.auto_colors():
+            # random, not too dark or light, away from the colors in use
+            return random_tunnel_color([c.get('color') for c in self.tunnels_config + session])
+        return PLAIN_EXTERNAL_COLOR
+
     def _tunnels_changed(self):
+        # imported tunnels come without a color
+        for config in self.tunnels_config:
+            if not normalize_hex(config.get('color')):
+                config['color'] = self._new_tunnel_color()
         self.config_manager.save_tunnels(self.tunnels_config)
         if self.app_indicator:
             self.app_indicator.update_menu()
@@ -3624,7 +3664,7 @@ class EasySSHTunnelApp(Gtk.Window):
         """Add a new tunnel configuration"""
         dialog = TunnelDialog(self, prefill, self.color_memory, tint_row_hint)
         if not prefill or not prefill.get('color'):
-            dialog.set_color(ConfigManager.new_tunnel_fields(self.tunnels_config)['color'])
+            dialog.set_color(self._new_tunnel_color())
         if dialog.run_until_valid() == Gtk.ResponseType.OK:
             data = dialog.get_data()
             data['id'] = ConfigManager.new_tunnel_fields(self.tunnels_config)['id']
@@ -3835,9 +3875,8 @@ class EasySSHTunnelApp(Gtk.Window):
             fields = self._config_from_external(entry)
             config = by_port.get(entry['port'])
             if config is None:
-                # a random color, not too dark or light, away from the colors in use
                 fields.update(id=ConfigManager.new_tunnel_fields(self.tunnels_config)['id'], external=True,
-                              color=random_tunnel_color([c.get('color') for c in self.tunnels_config + session]))
+                              color=self._external_color(session))
                 session.append(fields)
                 by_port[entry['port']] = fields
                 changed = True
@@ -3917,6 +3956,8 @@ class EasySSHTunnelApp(Gtk.Window):
             return
         # same id and color: a tunnel the app runs for this entry keeps running
         saved = {k: v for k, v in config.items() if k != 'external'}
+        if not self.auto_colors():
+            saved['color'] = PLAIN_NEW_COLOR
         if saved['type'] == 'local' and not saved['remote_host']:
             self.tunnel_manager.messages[saved['id']] = \
                 "remote host/port unknown (shared ssh connection), set them via Edit"
