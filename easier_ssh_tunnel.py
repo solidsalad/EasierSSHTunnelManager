@@ -695,6 +695,35 @@ class ConfigManager:
                 'color': TUNNEL_PALETTE[len(existing) % len(TUNNEL_PALETTE)]}
 
 
+class SessionTunnels:
+    """Tunnels first seen opened outside the app, kept until the login session ends: the file is
+    in $XDG_RUNTIME_DIR, which is emptied at logout and reboot. Without it they live in memory only."""
+
+    def __init__(self):
+        runtime = os.environ.get('XDG_RUNTIME_DIR')
+        self.path = Path(runtime) / APP_ID / 'session-tunnels.json' if runtime else None
+
+    def load(self):
+        try:
+            with open(self.path) as f:
+                tunnels = json.load(f)
+        except (OSError, TypeError, ValueError):
+            return []
+        return [dict(t, external=True) for t in tunnels if isinstance(t, dict) and t.get('id')]
+
+    def save(self, tunnels):
+        if self.path is None:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix('.tmp')
+            with open(tmp, 'w') as f:
+                json.dump([{k: v for k, v in t.items() if k != 'external'} for t in tunnels], f, indent=2)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            print(f"Error saving session tunnels: {e}")
+
+
 # Terminals and the arguments that make them run a command, in order of preference
 # after $TERMINAL and the distribution's default (x-terminal-emulator, xdg-terminal-exec)
 TERMINALS = [
@@ -3014,8 +3043,8 @@ class EasySSHTunnelApp(Gtk.Window):
              "Save this tunnel, opened outside the app, as a permanent entry"),
             ("Acknowledge", "object-select-symbolic", "toolbar-button-warning", self.on_acknowledge_external,
              "Mark it as seen: it no longer counts in the tray badge while this ssh process runs"),
-            ("Close", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
-             "Stop the ssh process that holds this tunnel"),
+            ("Close and remove", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
+             "Close this tunnel and take it out of the list"),
             None,
             ("Start all", "media-skip-forward-symbolic", "toolbar-button-success", self.on_start_all,
              "Start every tunnel that is not open yet"),
@@ -3064,8 +3093,10 @@ class EasySSHTunnelApp(Gtk.Window):
         # (port, pid) of outside ssh tunnels the user acknowledged or kept, while they are open
         self.acknowledged = {(str(port), int(pid))
                              for port, pid in self.settings.get('acknowledged_external', [])}
-        # Tunnels opened outside the app on a port no saved tunnel uses: listed while they are open
-        self.external_configs = []
+        # Tunnels seen opened outside the app on a port no saved tunnel uses: listed until the
+        # login session ends, so the switch can start them from the app once their ssh closed
+        self.session_tunnels = SessionTunnels()
+        self.external_configs = self.session_tunnels.load()
         self.new_external = []  # PortScanner entries nobody acknowledged
         self.outside_count = 0
 
@@ -3091,9 +3122,10 @@ class EasySSHTunnelApp(Gtk.Window):
         renderer = CellRendererSwitch()
         renderer.connect("toggled", self.on_switch_toggled)
         self.switch_column = Gtk.TreeViewColumn("", renderer, active=8)
-        # ON is orange for a tunnel held by an ssh process outside the app, green otherwise
+        # ON is orange for a tunnel from outside the app (held by an outside ssh process, or a
+        # session tunnel), green otherwise
         self.switch_column.set_cell_data_func(renderer, lambda _col, cell, model, it, _data: cell.set_property(
-            'on_color', COLOR_ORANGE if model[it][4] == "External" else "#34c759"))
+            'on_color', COLOR_ORANGE if model[it][4] == "External" or model[it][7].get('external') else "#34c759"))
         self.tunnel_view.append_column(self.switch_column)
 
         renderer = Gtk.CellRendererText()
@@ -3472,6 +3504,8 @@ class EasySSHTunnelApp(Gtk.Window):
         status, status_color, message = self.tunnel_manager.status(config)
         if status == "External" and self._new_external_key(config):
             message = f"New: {message}"
+        elif config.get('external') and status == "Offline" and not message:
+            message = "opened outside the app earlier this session; the switch starts it from the app"
         return status, status_color, message
 
     def _new_external_key(self, config):
@@ -3646,9 +3680,6 @@ class EasySSHTunnelApp(Gtk.Window):
         if not config:
             self.show_error("Please select a tunnel to start")
             return
-        if config.get('external'):
-            self.show_message(f"'{config.get('name')}' was opened outside the app and is not open anymore")
-            return
         success, message = self.tunnel_manager.start_tunnel(config.get('id'), config)
         if success:
             self.show_message(f"Tunnel '{config.get('name')}' started")
@@ -3679,7 +3710,7 @@ class EasySSHTunnelApp(Gtk.Window):
             self.app_indicator.update_menu_status()
 
     def stop_external(self, config):
-        """Ask, then close a tunnel port that an ssh process outside the app holds"""
+        """Ask, then close a tunnel port that an ssh process outside the app holds; True when closed"""
         port = tunnel_port(config)
         owner = self.tunnel_manager.port_owner(port) or {}
         command = ' '.join(PortScanner.cmdline(owner.get('pid', 0)))
@@ -3693,12 +3724,13 @@ class EasySSHTunnelApp(Gtk.Window):
         response = dialog.run()
         dialog.destroy()
         if response != Gtk.ResponseType.YES:
-            return
+            return False
         success, message = self.tunnel_manager.stop_external(config)
         if success:
             self.show_message(message)
         else:
             self.show_error(message)
+        return success
 
     def on_start_all(self, widget):
         started = 0
@@ -3714,7 +3746,7 @@ class EasySSHTunnelApp(Gtk.Window):
             self.app_indicator.update_menu_status()
 
     def on_stop_all(self, widget):
-        for config in self.tunnels_config:
+        for config in self.tunnels_config + self.external_configs:
             self.tunnel_manager.stop_tunnel(config.get('id'))
         self.tunnel_manager.scanner._stamp = 0.0
         self.show_message("Stopped all tunnels started by this app")
@@ -3746,19 +3778,43 @@ class EasySSHTunnelApp(Gtk.Window):
             self._save_acknowledged()
 
         known_ports = {tunnel_port(c) for c in self.tunnels_config}
-        listed = [e for e in found if e['port'] not in known_ports]
-        if [(e['port'], e['pid']) for e in listed] != \
-                [(c['local_port'], c['pid']) for c in self.external_configs]:
-            self.external_configs = [dict(self._config_from_external(e), id=f"external-{e['port']}-{e['pid']}",
-                                          pid=e['pid'], external=True) for e in listed]
-            self.refresh_tunnel_list()
-            if self.app_indicator is not None and getattr(self.app_indicator, 'menu', None) is not None:
-                self.app_indicator.build_menu()
+        # a saved tunnel took the port of a session tunnel that is not running here: drop the latter
+        session = [c for c in self.external_configs
+                   if tunnel_port(c) not in known_ports or self.tunnel_manager.is_running(c['id'])]
+        changed = len(session) != len(self.external_configs)
+        by_port = {tunnel_port(c): c for c in session}
+        for entry in found:
+            if entry['port'] in known_ports:
+                continue
+            fields = self._config_from_external(entry)
+            config = by_port.get(entry['port'])
+            if config is None:
+                fields.update(ConfigManager.new_tunnel_fields(self.tunnels_config + session), external=True)
+                session.append(fields)
+                by_port[entry['port']] = fields
+                changed = True
+            elif any(config.get(k) != v for k, v in fields.items() if k != 'name'):
+                # another ssh process opened the port: describe that one, and rename it unless
+                # the name is not the one the app made up
+                if config.get('name') != self._config_from_external(
+                        {**entry, 'host': config.get('ssh_host', '')})['name']:
+                    fields.pop('name')
+                config.update(fields)
+                changed = True
+        if changed:
+            self._set_session_tunnels(session)
 
         self.new_external = [e for e in found if (e['port'], e['pid']) not in self.acknowledged]
         self.outside_count = len(self.new_external)
         self.on_selection_changed()
         return True
+
+    def _set_session_tunnels(self, session):
+        self.external_configs = session
+        self.session_tunnels.save(session)
+        self.refresh_tunnel_list()
+        if self.app_indicator is not None and getattr(self.app_indicator, 'menu', None) is not None:
+            self.app_indicator.build_menu()
 
     def acknowledge_all_external(self, widget=None):
         """Every tunnel opened outside the app that is open now stops counting in the tray badge"""
@@ -3785,12 +3841,21 @@ class EasySSHTunnelApp(Gtk.Window):
         self.show_message(f"Acknowledged '{config.get('name')}'")
 
     def on_close_external(self, widget):
-        """Stop the ssh process outside the app that holds the selected tunnel (asks first)"""
+        """Close the selected session tunnel (asks first when an ssh process outside the app holds
+        it) and take it out of the list"""
         config = self._selected_config()
-        if not config or self.tunnel_manager.status(config)[0] != "External":
+        if not config or not config.get('external'):
             return
-        self.stop_external(config)
+        tunnel_id = config['id']
+        if self.tunnel_manager.status(config)[0] == "External":
+            if not self.stop_external(config):
+                return
+        elif self.tunnel_manager.is_running(tunnel_id) or tunnel_id in self.tunnel_manager.wanted:
+            self.tunnel_manager.stop_tunnel(tunnel_id)
         self.tunnel_manager.scanner._stamp = 0.0
+        self.tunnel_manager.wanted.discard(tunnel_id)
+        self._set_session_tunnels([c for c in self.external_configs if c.get('id') != tunnel_id])
+        self.show_message(f"Closed and removed '{config.get('name')}'")
         self.auto_scan()
         self.update_status()
         if self.app_indicator:
@@ -3801,24 +3866,27 @@ class EasySSHTunnelApp(Gtk.Window):
         config = self._selected_config()
         if not config or not config.get('external'):
             return
-        saved = {k: v for k, v in config.items() if k not in ('id', 'pid', 'external')}
-        saved.update(ConfigManager.new_tunnel_fields(self.tunnels_config))
+        # same id and color: a tunnel the app runs for this entry keeps running
+        saved = {k: v for k, v in config.items() if k != 'external'}
         if saved['type'] == 'local' and not saved['remote_host']:
             self.tunnel_manager.messages[saved['id']] = \
                 "remote host/port unknown (shared ssh connection), set them via Edit"
+        key = self._new_external_key(config)
+        if key:
+            self.acknowledged.add(key)
+            self._save_acknowledged()
         self.tunnels_config.append(saved)
-        self.acknowledged.add((saved['local_port'], config['pid']))
-        self._save_acknowledged()
         self.external_configs = [c for c in self.external_configs if c.get('id') != config.get('id')]
+        self.session_tunnels.save(self.external_configs)
         self._tunnels_changed()
         self.window_select(saved['id'])
         self._after_acknowledge()
-        self.show_message(f"Saved '{saved['name']}'; it shows as External until its ssh process stops")
+        self.show_message(f"Saved '{saved['name']}' as a tunnel")
 
     # Toolbar buttons that act on the selected tunnel
     SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
     # (saved tunnel button, outside tunnel button in its place)
-    SWAPPED_BUTTONS = (("Edit", "Add to list"), ("Duplicate", "Acknowledge"), ("Remove", "Close"))
+    SWAPPED_BUTTONS = (("Edit", "Add to list"), ("Duplicate", "Acknowledge"), ("Remove", "Close and remove"))
 
     def on_selection_changed(self, selection=None):
         selected = self._selected_config()
@@ -3830,7 +3898,6 @@ class EasySSHTunnelApp(Gtk.Window):
             self.toolbar_buttons[outside].set_visible(external)
         if external:
             self.toolbar_buttons["Acknowledge"].set_sensitive(self._new_external_key(selected) is not None)
-            self.toolbar_buttons["Close"].set_sensitive(self.tunnel_manager.status(selected)[0] == "External")
 
 
     # Choices in the dialog for Terminal on a tunnel that is not open
@@ -3905,7 +3972,7 @@ class EasySSHTunnelApp(Gtk.Window):
 
     def restart_app(self):
         """Start the installed version again with the running tunnels, then quit this one"""
-        running = [c.get('id') for c in self.tunnels_config
+        running = [c.get('id') for c in self.tunnels_config + self.external_configs
                    if self.tunnel_manager.is_running(c.get('id'))]
         self.tunnel_manager.cleanup()
         args = [sys.executable, installed_script()] + [a for a in sys.argv[1:] if a == '--no-indicator']
@@ -5011,7 +5078,7 @@ class EasySSHTunnelApp(Gtk.Window):
 
     def confirm_quit(self):
         """Ask before quitting while tunnels run, since quitting stops them"""
-        running = [c.get('name', '') for c in self.tunnels_config
+        running = [c.get('name', '') for c in self.tunnels_config + self.external_configs
                    if self.tunnel_manager.is_running(c.get('id'))]
         if not running:
             return True
@@ -5249,7 +5316,8 @@ class SSHTunnelIndicator:
         return True
 
     def _any_running(self):
-        return any(self.tunnel_manager.is_running(c.get('id')) for c in self.tunnels_config)
+        return any(self.tunnel_manager.is_running(c.get('id'))
+                   for c in self.tunnels_config + self.window.external_configs)
 
     def _all_label(self):
         return "\u25a0  Stop all" if self._any_running() else "\u25b6  Start all"
@@ -5326,8 +5394,12 @@ def main():
         if index + 1 < len(sys.argv):
             start_ids = [i for i in sys.argv[index + 1].split(',') if i]
 
+    def restart_on_signal(app_window):
+        # kill -USR1 <pid>: restart with the installed version, the running tunnels switched on again
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: app_window.restart_app() or False)
+
     def start_requested(app_window):
-        for config in app_window.tunnels_config:
+        for config in app_window.tunnels_config + app_window.external_configs:
             if config.get('id') in start_ids:
                 app_window.tunnel_manager.start_tunnel(config.get('id'), config)
         app_window.update_status()
@@ -5345,6 +5417,7 @@ def main():
             # Run with system tray indicator
             indicator = SSHTunnelIndicator()
             GLib.idle_add(start_requested, indicator.window)
+            restart_on_signal(indicator.window)
             Gtk.main()
             return
         except Exception as e:
@@ -5354,6 +5427,7 @@ def main():
     app = EasySSHTunnelApp()
     app.show_all()
     GLib.idle_add(start_requested, app)
+    restart_on_signal(app)
     if reason:
         print(f"Running without tray icon: {reason}")
         app.show_message(f"Running without tray icon ({reason}). On GNOME, enable the "
