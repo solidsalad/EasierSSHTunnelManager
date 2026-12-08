@@ -289,7 +289,7 @@ To know which sites you open without a tunnel, the app reads the local history o
 
 Every 5 seconds the app looks for local ports held by `ssh` processes it did not start. A tunnel in the list whose port is held this way shows as **External**. One on a port that no saved tunnel uses is added to the list and the tray menu, and stays there until you log out or restart the PC (it is kept in `$XDG_RUNTIME_DIR`, so restarting the app keeps it). Once its ssh process has stopped, its switch starts the same tunnel from the app. Its ON switch is orange, like every tunnel held by an ssh process outside the app.
 
-Until you acknowledge it, such a tunnel counts in the tray badge and its message starts with **New**. While one is selected, three buttons take the place of Edit, Duplicate and Remove:
+Until you acknowledge it, such a tunnel counts in the tray badge and its message starts with **New**. While one is selected, three buttons take the place of Edit, Remove and Duplicate:
 
 | Button | Effect |
 |---|---|

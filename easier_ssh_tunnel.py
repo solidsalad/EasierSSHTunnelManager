@@ -3097,9 +3097,9 @@ class EasySSHTunnelApp(Gtk.Window):
         buttons = [
             ("Add", "list-add-symbolic", "toolbar-button-neutral", self.on_add_tunnel, None),
             ("Edit", "document-edit-symbolic", "toolbar-button-neutral", self.on_edit_tunnel, None),
+            ("Remove", "user-trash-symbolic", "toolbar-button-danger", self.on_remove_tunnel, None),
             ("Duplicate", "edit-copy-symbolic", "toolbar-button-neutral", self.on_duplicate_tunnel,
              "Copy the selected tunnel into a new one"),
-            ("Remove", "user-trash-symbolic", "toolbar-button-danger", self.on_remove_tunnel, None),
             # shown in place of Edit, Duplicate and Remove while an outside tunnel is selected
             ("Add to list", "list-add-symbolic", "toolbar-button-neutral", self.on_keep_external,
              "Save this tunnel, opened outside the app, as a permanent entry"),
@@ -3976,7 +3976,7 @@ class EasySSHTunnelApp(Gtk.Window):
     # Toolbar buttons that act on the selected tunnel
     SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
     # (saved tunnel button, outside tunnel button in its place)
-    SWAPPED_BUTTONS = (("Edit", "Add to list"), ("Duplicate", "Close and remove"), ("Remove", "Acknowledge"))
+    SWAPPED_BUTTONS = (("Edit", "Add to list"), ("Remove", "Close and remove"), ("Duplicate", "Acknowledge"))
 
     def on_selection_changed(self, selection=None):
         selected = self._selected_config()
