@@ -2265,11 +2265,15 @@ _POPUPS = []  # open popups, innermost last
 
 def _close_top_popup(gesture, n_press, x, y):
     """A click on a window underneath an open popup closes the topmost popup (like Cancel).
-    A click on the topmost popup itself is a normal click inside it."""
+    A click on the topmost popup itself is a normal click inside it. A popup with
+    commit_on_outside_click (a live color editor) closes like OK instead, and a click on the
+    window right under it also goes through, so one click on its Select both keeps and saves."""
     if not _POPUPS or gesture.get_widget() is _POPUPS[-1]:
         return
-    gesture.set_state(Gtk.EventSequenceState.CLAIMED)
     top = _POPUPS[-1]
+    commit = getattr(top, 'commit_on_outside_click', False)
+    if not (commit and gesture.get_widget() is top.get_transient_for()):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
     # The click's time lets GNOME move focus to the popup underneath, not the clicked window
     clicked_at = Gtk.get_current_event_time()
 
@@ -2279,7 +2283,9 @@ def _close_top_popup(gesture, n_press, x, y):
         return False
 
     def close():
-        if hasattr(top, 'request_close'):
+        if commit:
+            top.response(Gtk.ResponseType.OK)
+        elif hasattr(top, 'request_close'):
             top.request_close()
         else:
             top.response(Gtk.ResponseType.CANCEL)
@@ -2641,20 +2647,42 @@ class ColorPickerDialog(Gtk.Dialog):
         self.choose(self.color, keep_row=True)
 
     def _ask_color(self, title, start):
-        """GTK's color editor; returns the picked hex or None"""
+        """GTK's color editor, previewed live in this picker; returns the picked hex or None.
+        Cancel puts back the color from before; a click outside keeps the new one."""
+        before = (self.color, list(self.row))
         chooser = Gtk.ColorChooserDialog(title=title, transient_for=self)
         chooser.set_use_alpha(False)
         chooser.set_property("show-editor", True)
+        chooser.commit_on_outside_click = True
         rgba = Gdk.RGBA()
         rgba.parse(start)
         chooser.set_rgba(rgba)
+
+        def as_hex(value):
+            return "#{:02x}{:02x}{:02x}".format(
+                round(value.red * 255), round(value.green * 255), round(value.blue * 255))
+        widget = self._find_child(chooser, Gtk.ColorChooserWidget)
+        if widget is not None:
+            widget.connect("notify::rgba", lambda w, _p: self.choose(as_hex(w.get_rgba())))
         picked = None
         if run_popup(chooser, self) == Gtk.ResponseType.OK:
-            value = chooser.get_rgba()
-            picked = "#{:02x}{:02x}{:02x}".format(
-                round(value.red * 255), round(value.green * 255), round(value.blue * 255))
+            picked = as_hex(chooser.get_rgba())
+        else:
+            self.row = before[1]
+            self.choose(before[0], keep_row=True)
         chooser.destroy()
         return picked
+
+    @classmethod
+    def _find_child(cls, widget, kind):
+        if isinstance(widget, kind):
+            return widget
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                found = cls._find_child(child, kind)
+                if found is not None:
+                    return found
+        return None
 
     def on_edit_mine(self, base):
         """Change the base of an entry in Your colors, keeping its place"""
@@ -2668,20 +2696,11 @@ class ColorPickerDialog(Gtk.Dialog):
 
     def on_add_custom(self):
         """GTK's color editor for a custom color, added to Your colors"""
-        chooser = Gtk.ColorChooserDialog(title="Custom Color", transient_for=self)
-        chooser.set_use_alpha(False)
-        chooser.set_property("show-editor", True)
-        rgba = Gdk.RGBA()
-        rgba.parse(self.color)
-        chooser.set_rgba(rgba)
-        if run_popup(chooser, self) == Gtk.ResponseType.OK:
-            picked = chooser.get_rgba()
-            color = "#{:02x}{:02x}{:02x}".format(
-                round(picked.red * 255), round(picked.green * 255), round(picked.blue * 255))
+        color = self._ask_color("Custom Color", self.color)
+        if color:
             self.memory.add_mine(color)
             self._fill_mine()
             self.choose(color)
-        chooser.destroy()
 
     def result(self):
         return self.color, list(self.row)
