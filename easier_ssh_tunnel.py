@@ -3947,6 +3947,10 @@ class EasySSHTunnelApp(Gtk.Window):
             box-shadow: inset 0 1px 2px alpha(black, 0.24);
         }
 
+        scrolledwindow.toolbar-scroll {
+            border: none;
+        }
+
         scrolledwindow.toolbar-scroll undershoot.left,
         scrolledwindow.toolbar-scroll undershoot.right,
         scrolledwindow.toolbar-scroll overshoot.left,
