@@ -1911,26 +1911,72 @@ def tunnel_usage(pid, port):
         for line in out.splitlines():
             match = SS_USERS.search(line)
             usage['clients'].append((match.group(1), int(match.group(2))) if match else ('another user', 0))
-    if not pid:
-        return usage
+    if pid:
+        usage['sent'], usage['received'] = ssh_traffic({pid: port}).get(pid, (None, None))
+    return usage
+
+
+def ssh_traffic(ports_by_pid):
+    """{pid: (bytes sent, bytes received)} on the connections of these ssh processes since they
+    opened, without the sockets clients opened to the tunnel port (pid -> port). One ss call."""
     try:
         out = subprocess.run(['ss', '-tinpH', 'state', 'established'],
                              capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
-        return usage
-    current = False
+        return {}
+    totals, current = {}, None
     for line in out.splitlines():
         if not line[:1].isspace():
-            cols = line.split()
-            # the ssh process's sockets, without the ones clients opened to the tunnel port
-            current = f'pid={pid},' in line and not (port and len(cols) > 2 and cols[2].endswith(f':{port}'))
+            current = None
+            match = SS_USERS.search(line)
+            if match and int(match.group(2)) in ports_by_pid:
+                pid = int(match.group(2))
+                port, cols = ports_by_pid[pid], line.split()
+                if not (port and len(cols) > 2 and cols[2].endswith(f':{port}')):
+                    current = pid
             continue
-        if current:
-            for key, name in (('sent', 'bytes_acked'), ('received', 'bytes_received')):
-                match = re.search(rf'\b{name}:(\d+)', line)
-                if match:
-                    usage[key] = (usage[key] or 0) + int(match.group(1))
-    return usage
+        if current is not None:
+            sent, received = totals.get(current, (0, 0))
+            acked = re.search(r'\bbytes_acked:(\d+)', line)
+            got = re.search(r'\bbytes_received:(\d+)', line)
+            totals[current] = (sent + (int(acked.group(1)) if acked else 0),
+                               received + (int(got.group(1)) if got else 0))
+    return totals
+
+
+class TrafficHistory:
+    """Byte counters of ssh processes, sampled every 30 seconds, to tell the traffic of the
+    last 10 minutes"""
+    WINDOW = 600
+
+    def __init__(self):
+        self.samples = {}  # pid -> [(time, sent, received)], oldest first
+
+    def record(self, totals, now=None):
+        now = now or time.time()
+        for pid, (sent, received) in totals.items():
+            samples = self.samples.setdefault(pid, [])
+            samples.append((now, sent, received))
+            # keep one sample from before the window, the base for the full 10 minutes
+            while len(samples) > 1 and samples[1][0] <= now - self.WINDOW:
+                samples.pop(0)
+        for pid in set(self.samples) - set(totals):
+            del self.samples[pid]  # the process ended
+
+    def recent(self, pid, sent, received, started=None, now=None):
+        """(sent, received, seconds covered) over the last 10 minutes, or None without samples.
+        Fewer seconds than WINDOW when the history is shorter (the app started recently)."""
+        now = now or time.time()
+        if started and now - started <= self.WINDOW:
+            return sent, received, now - started  # opened within the window: all of it
+        samples = self.samples.get(pid)
+        if not samples:
+            return None
+        base = samples[0]
+        for sample in samples:
+            if sample[0] <= now - self.WINDOW:
+                base = sample
+        return max(0, sent - base[1]), max(0, received - base[2]), min(now - base[0], self.WINDOW)
 
 
 def human_bytes(count):
@@ -2938,7 +2984,8 @@ class TunnelDialog(Gtk.Dialog):
 
 
 def usage_texts(app, config):
-    """What the info icon shows for a tunnel: {'open', 'since', 'routing', 'clients', 'traffic', 'note'}"""
+    """What the info icon shows for a tunnel: {'open', 'since', 'routing', 'clients', 'traffic' (since it
+    opened), 'recent' (last 10 minutes), 'recent_title', 'note'}"""
     manager = app.tunnel_manager
     port = tunnel_port(config)
     process = manager.tunnels.get(config.get('id'))
@@ -2950,7 +2997,8 @@ def usage_texts(app, config):
         pid = owner.get('pid') if owner.get('proc') == 'ssh' else None
     usage = tunnel_usage(pid, port) if pid else None
     if not usage or not usage['started']:
-        return {'open': "Not open", 'since': "", 'routing': "Nothing", 'clients': "", 'traffic': "-", 'note': ""}
+        return {'open': "Not open", 'since': "", 'routing': "Nothing", 'clients': "", 'traffic': "-",
+                'recent': "-", 'recent_title': "Last 10 min", 'note': ""}
     started = time.strftime('%d/%m/%Y %H:%M', time.localtime(usage['started']))
     texts = {'open': human_duration(time.time() - usage['started']),
              'since': f"since {started}, ssh pid {pid}, " + ("started by this app" if own else "started outside the app")}
@@ -2963,10 +3011,18 @@ def usage_texts(app, config):
     else:
         texts['routing'] = "Nothing" if port else "-"
         texts['clients'] = "" if port else "measured on local ports; this forward listens on the server"
+    texts['recent'], texts['recent_title'] = "-", "Last 10 min"
     if usage['sent'] is None:
         texts['traffic'], texts['note'] = "-", "no ssh connection found for this process"
     else:
         texts['traffic'] = f"\u2191 {human_bytes(usage['sent'])}   \u2193 {human_bytes(usage['received'])}"
+        recent = app.traffic.recent(pid, usage['sent'], usage['received'], usage['started'])
+        if recent:
+            sent, received, covered = recent
+            texts['recent'] = f"\u2191 {human_bytes(sent)}   \u2193 {human_bytes(received)}"
+            if covered < TrafficHistory.WINDOW - 45:
+                # the app has not watched it for 10 minutes yet
+                texts['recent_title'] = f"Last {max(1, round(covered / 60))} min"
         # a forward added to a ControlMaster connection shares its traffic with the others
         shared = not own and any(e['control_path'] for e in manager.scanner.external_tunnels(
             manager.own_pids()) if e['port'] == port)
@@ -3007,11 +3063,14 @@ class TunnelInfoPopover(Gtk.Popover):
         self.values = {}
         for row, (key, title) in enumerate((
                 ('open', "Open for"), ('since', ""), ('routing', "Routing now"), ('clients', ""),
-                ('traffic', "Traffic"), ('server', "SSH server"), ('user', "User"), ('forward', "Forward"))):
+                ('traffic', "Traffic total"), ('recent', "Last 10 min"), ('server', "SSH server"),
+                ('user', "User"), ('forward', "Forward"))):
             if title:
                 name = Gtk.Label(label=title, xalign=0, valign=Gtk.Align.START)
                 name.get_style_context().add_class("dim-label")
                 grid.attach(name, 0, row, 1, 1)
+                if key == 'recent':
+                    self.recent_title = name
             value = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
             if not title:  # detail line under the value above it
                 value.get_style_context().add_class("dim-label")
@@ -3059,6 +3118,8 @@ class TunnelInfoPopover(Gtk.Popover):
         self._set('routing', texts['routing'])
         self._set('clients', texts['clients'], small=True)
         self._set('traffic', texts['traffic'])
+        self._set('recent', texts['recent'])
+        self.recent_title.set_text(texts['recent_title'])
         self._set('server', f"{host}:{config.get('ssh_port') or '22'}")
         self._set('user', config.get('ssh_user') or "(from ssh config)")
         if config.get('type') == 'dynamic':
@@ -3512,6 +3573,11 @@ class EasySSHTunnelApp(Gtk.Window):
         # Look for a new version on master a minute after start, then once a day
         GLib.timeout_add_seconds(60, self._scheduled_update_check)
 
+        # Traffic counters of every ssh tunnel every 30 seconds, for "last 10 minutes"
+        self.traffic = TrafficHistory()
+        GLib.timeout_add_seconds(30, self._sample_traffic)
+        GLib.idle_add(lambda: self._sample_traffic() and False)
+
         # Update status periodically, scan for outside tunnels a bit less often
         GLib.timeout_add_seconds(2, self.update_status)
         GLib.timeout_add_seconds(5, self.auto_scan)
@@ -3836,6 +3902,18 @@ class EasySSHTunnelApp(Gtk.Window):
                 row[4], row[5], row[6], row[8] = status, status_color, message, switch_on
         return True
 
+    def _sample_traffic(self):
+        manager = self.tunnel_manager
+        ports = {}
+        for config in self.tunnels_config + self.external_configs:
+            process = manager.tunnels.get(config.get('id'))
+            if process is not None and process.poll() is None:
+                ports[process.pid] = tunnel_port(config)
+        for entry in manager.scanner.external_tunnels(manager.own_pids()):
+            ports.setdefault(entry['pid'], entry['port'])
+        self.traffic.record(ssh_traffic(ports) if ports else {})
+        return True
+
     def _status(self, config):
         """tunnel_manager.status, with "New" in the message of an outside tunnel nobody acknowledged"""
         status, status_color, message = self.tunnel_manager.status(config)
@@ -3964,7 +4042,8 @@ class EasySSHTunnelApp(Gtk.Window):
             if texts['open'] != "Not open":
                 lines += [f"<b>Routing now</b>  {GLib.markup_escape_text(texts['routing'])}"
                           + (f" ({GLib.markup_escape_text(texts['clients'])})" if texts['clients'] else ""),
-                          f"<b>Traffic</b>  {texts['traffic']}"]
+                          f"<b>Traffic total</b>  {texts['traffic']}",
+                          f"<b>{texts['recent_title']}</b>  {texts['recent']}"]
             lines.append('<span size="small">Click for more</span>')
             tooltip.set_markup("\n".join(lines))
             view.set_tooltip_cell(tooltip, path, self.info_column, None)
