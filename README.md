@@ -93,7 +93,7 @@
   - Start all or stop all tunnels at once
   - View tunnel status in real-time, with the last ssh error (for example a port that is already in use) in the Messages column
   - Open an interactive ssh session to a tunnel's host in the default terminal
-  - Tunnels opened outside the app (a plain `ssh -D/-L` in a terminal, or a forward on a shared ControlMaster connection) appear in the list as External while they are open; select one to **Keep** it as a permanent entry or **Acknowledge** it, which clears it from the tray badge
+  - Tunnels opened outside the app (a plain `ssh -D/-L` in a terminal, or a forward on a shared ControlMaster connection) appear in the list as External while they are open; select one to **Add to list** (a permanent entry), **Acknowledge** it (clears it from the tray badge) or **Close** it
   - Duplicate a tunnel with the next free port and a neighbouring shade of its color
   - Export SOCKS tunnels to ZeroOmega, optionally with auto switch rules learned per tunnel
   - Persistent configuration storage
@@ -289,15 +289,15 @@ To know which sites you open without a tunnel, the app reads the local history o
 
 Every 5 seconds the app looks for local ports held by `ssh` processes it did not start. A tunnel in the list whose port is held this way shows as **External**. One on a port that no saved tunnel uses is added to the list (and the tray menu) as **External** for as long as it is open, and leaves the list when its ssh process stops.
 
-Until you acknowledge it, such a tunnel counts in the tray badge, its message starts with **New**, and a bar below the list names it. Select it in the list and the bar offers:
+Until you acknowledge it, such a tunnel counts in the tray badge and its message starts with **New**. Its ON switch is orange, like every tunnel held by an ssh process outside the app. While one is selected, three buttons take the place of Edit, Duplicate and Remove:
 
 | Button | Effect |
 |---|---|
-| **Keep** | Saves it as a permanent tunnel entry (also acknowledges it) |
-| **Acknowledge** | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
-| **Acknowledge all** (shown while nothing such is selected) | Acknowledges every tunnel opened outside the app that is open now |
+| **Add to list** | Saves it as a permanent tunnel entry (also acknowledges it) |
+| **Acknowledge** (orange) | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
+| **Close** (red) | Asks, then stops the ssh process |
 
-Edit, Duplicate and Remove apply to saved tunnels only. Stopping it asks first, then ends that ssh process, or for a forward on a shared ControlMaster connection runs `ssh -O cancel`.
+The tray menu shows **Acknowledge external** while at least one of them is new; it acknowledges all of them. Stopping it asks first, then ends that ssh process, or for a forward on a shared ControlMaster connection runs `ssh -O cancel`.
 
 ### Adding a Tunnel
 
