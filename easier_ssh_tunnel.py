@@ -3991,10 +3991,10 @@ class EasySSHTunnelApp(Gtk.Window):
         return icon
 
     # Extra room beside a toolbar button's content, per side, at most: on top of the 4 px of
-    # CSS padding this gives the 14 px of the full-size look
-    TOOLBAR_EXTRA = 10
-    # ...and at least, before icons only: 7 px padding, half the full-size 14
-    TOOLBAR_MIN_EXTRA = 3
+    # CSS padding this gives 15 px at full size
+    TOOLBAR_EXTRA = 11
+    # ...and at least, before icons only: padding from 10 px (smallest) to 15 px (full size)
+    TOOLBAR_MIN_EXTRA = 6
 
     def _toolbar_style(self, icons):
         """Icons only, or icons with labels (icon on the left, the label centered in the rest)"""
