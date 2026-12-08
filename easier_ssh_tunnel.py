@@ -3439,6 +3439,35 @@ class SettingsDialog(Gtk.Dialog):
         self.destroy()
 
 
+class ToolbarButton:
+    """One button of the manage window's toolbar, declared in EasySSHTunnelApp.TOOLBAR. The
+    toolbar is built from these and its sizing reads everything from them, so adding, removing or
+    changing a button is a change to TOOLBAR only.
+
+    key        its name (also its text, unless texts is given) and its key in toolbar_buttons
+    icon       icon name
+    style      'neutral', 'success', 'danger' or 'warning' (CSS class toolbar-button-<style>)
+    handler    name of the window method run on click
+    tooltip    tooltip text, or None
+    texts      (long, short): the long text when it fits, else the short one
+    icon_step  when space runs out, buttons turn into icons only by step: 1 first, ... ; the
+               highest step is all buttons
+    place      buttons that take each other's place in the toolbar (one shows at a time) share a
+               place name; the buttons of all places shrink as one block, as wide for every
+               selection, so the buttons after them line up
+    shows_for  in a place: 'saved' (a saved tunnel or nothing selected), 'new' (an outside tunnel
+               nobody acknowledged), 'acknowledged', or 'outside' (both kinds of outside tunnel)
+    width_like texts whose width sets the button's full width (the widest, with its own icon)
+    needs_selection  only usable with a tunnel selected
+    """
+
+    def __init__(self, key, icon, style, handler, tooltip=None, texts=None, icon_step=3, place=None,
+                 shows_for='saved', width_like=(), needs_selection=False):
+        self.key, self.icon, self.style, self.handler, self.tooltip = key, icon, style, handler, tooltip
+        self.texts, self.icon_step, self.place, self.shows_for = texts, icon_step, place, shows_for
+        self.width_like, self.needs_selection = tuple(width_like), needs_selection
+
+
 class EasySSHTunnelApp(Gtk.Window):
     """Main application window"""
 
@@ -3523,56 +3552,27 @@ class EasySSHTunnelApp(Gtk.Window):
         toolbar.set_icon_size(Gtk.IconSize.SMALL_TOOLBAR)
         toolbar.set_show_arrow(False)
 
-        buttons = [
-            ("New", "list-add-symbolic", "toolbar-button-neutral", self.on_add_tunnel, None),
-            ("Edit", "document-edit-symbolic", "toolbar-button-neutral", self.on_edit_tunnel, None),
-            ("Duplicate", "edit-copy-symbolic", "toolbar-button-neutral", self.on_duplicate_tunnel,
-             "Copy the selected tunnel into a new one"),
-            ("Remove", "user-trash-symbolic", "toolbar-button-danger", self.on_remove_tunnel, None),
-            # shown in place of Edit, Duplicate and Remove while an outside tunnel is selected
-            ("Acknowledge", "object-select-symbolic", "toolbar-button-warning", self.on_acknowledge_external,
-             "Mark it as seen: it no longer counts in the tray badge while this ssh process runs"),
-            ("Edit look", "applications-graphics-symbolic", "toolbar-button-neutral", self.on_edit_look,
-             "Change the name and color; the connection itself stays as the ssh process opened it"),
-            ("Add", "list-add-symbolic", "toolbar-button-neutral", self.on_keep_external,
-             "Save this tunnel, opened outside the app, as a permanent entry"),
-            ("Close & remove", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
-             "Close this tunnel and take it out of the list"),
-            None,
-            ("Start all", "media-skip-forward-symbolic", "toolbar-button-success", self.on_start_all,
-             "Start every tunnel that is not open yet"),
-            ("Stop all", "process-stop-symbolic", "toolbar-button-danger", self.on_stop_all,
-             "Stop every tunnel started by this app"),
-            ("Start", "media-playback-start-symbolic", "toolbar-button-success", self.on_start_tunnel, None),
-            ("Stop", "media-playback-stop-symbolic", "toolbar-button-danger", self.on_stop_tunnel, None),
-            None,
-            ("Terminal", "utilities-terminal-symbolic", "toolbar-button-neutral", self.on_open_terminal,
-             "Open an ssh session to this host in the default terminal"),
-            ("Mount", "folder-remote-symbolic", "toolbar-button-neutral", self.on_mount_remote,
-             "Mount this host's files (from /) under ~/mnt with sshfs, to open them like local folders"),
-            None,
-            ("Settings", "emblem-system-symbolic", "toolbar-button-neutral", self.on_open_settings,
-             "Import, export, ZeroOmega and site history"),
-        ]
         self.toolbar_buttons = {}
         self._button_tooltips = {}  # label -> tooltip (None: no tooltip with labels shown)
-        for position, spec in enumerate(buttons):
-            if spec is None:
+        position = 0
+        for index, group in enumerate(self.TOOLBAR):
+            if index:
                 toolbar.insert(Gtk.SeparatorToolItem(), position)
-                continue
-            label, icon, variant, handler, tooltip = spec
-            self._button_tooltips[label] = tooltip
-            button = Gtk.ToolButton()
-            # each button its own width (GTK makes icon-only buttons as wide as the widest)
-            button.set_homogeneous(False)
-            button.set_label(label)
-            button.set_icon_widget(self._create_toolbar_icon(icon))
-            if tooltip:
-                button.set_tooltip_text(tooltip)
-            self._style_toolbar_button(button, variant)
-            button.connect("clicked", handler)
-            toolbar.insert(button, position)
-            self.toolbar_buttons[label] = button
+                position += 1
+            for spec in group:
+                self._button_tooltips[spec.key] = spec.tooltip
+                button = Gtk.ToolButton()
+                # each button its own width (GTK makes icon-only buttons as wide as the widest)
+                button.set_homogeneous(False)
+                button.set_label(spec.key)
+                button.set_icon_widget(self._create_toolbar_icon(spec.icon))
+                if spec.tooltip:
+                    button.set_tooltip_text(spec.tooltip)
+                self._style_toolbar_button(button, f"toolbar-button-{spec.style}")
+                button.connect("clicked", getattr(self, spec.handler))
+                toolbar.insert(button, position)
+                position += 1
+                self.toolbar_buttons[spec.key] = button
 
         # The toolbar follows the window width (see _layout_toolbar): full size, with more width
         # empty on the right; then the gaps shrink, then every button's padding from TOOLBAR_EXTRA
@@ -3597,8 +3597,8 @@ class EasySSHTunnelApp(Gtk.Window):
             gtk_settings.connect(prop, lambda *_: self._remeasure_toolbar())
         vbox.pack_start(toolbar_scroll, False, False, 0)
 
-        # Edit, Duplicate and Remove swap with the outside tunnel buttons; show_all() must not show
-        # the hidden half
+        # Buttons sharing a place (Edit, Duplicate and Remove with the outside tunnel buttons);
+        # show_all() must not show the hidden ones
         for saved, outsides in self.SWAPPED_BUTTONS:
             for name in (saved,) + outsides:
                 button = self.toolbar_buttons[name]
@@ -4039,20 +4039,23 @@ class EasySSHTunnelApp(Gtk.Window):
                 naturals['icons' if icons else 'labels'][name] = item.get_preferred_width()[1]
             item.set_is_important(important)
             item.set_visible(shown)
-        # Close & remove as if it still had its earlier name, which sets Remove's width; and the
-        # short texts of LABEL_FORMS, for when the long one does not fit
-        refs = [('_close_and_remove', 'Close & remove', "Close and remove")]
-        refs += [(f'{name}|short', name, short) for name, (_long, short) in self.LABEL_FORMS.items()]
-        for ref, name, text in refs:
-            naturals['labels'][ref] = naturals['labels'][name]
-            naturals['icons'][ref] = naturals['icons'][name]
-            important = self.toolbar_buttons[name].get_is_important()
-            self.toolbar_buttons[name].set_is_important(True)
-            label = self._find_label(self.toolbar_buttons[name])
-            if label is not None:
-                naturals['labels'][ref] += label.create_pango_layout(text).get_pixel_size()[0] \
-                    - label.create_pango_layout(label.get_text()).get_pixel_size()[0]
-            self.toolbar_buttons[name].set_is_important(important)
+        # A button as if it showed another text: its short text (for when the long one does not
+        # fit), and the texts of width_like (they set its full width)
+        for name, spec in self.TOOLBAR_BUTTONS.items():
+            others = ([spec.texts[1]] if spec.texts else []) + list(spec.width_like)
+            if not others:
+                continue
+            item = self.toolbar_buttons[name]
+            important = item.get_is_important()
+            item.set_is_important(True)
+            label = self._find_label(item)
+            for text in others:
+                width = naturals['labels'][name]
+                if label is not None:
+                    width += label.create_pango_layout(text).get_pixel_size()[0] \
+                        - label.create_pango_layout(label.get_text()).get_pixel_size()[0]
+                naturals['labels'][f'{name}|{text}'] = width
+            item.set_is_important(important)
         self._set_icon_buttons(getattr(self, '_toolbar_icon_set', set()))
         self._toolbar_separator_items = [item for item in self.toolbar.get_children()
                                          if isinstance(item, Gtk.SeparatorToolItem)]
@@ -4098,18 +4101,6 @@ class EasySSHTunnelApp(Gtk.Window):
     @property
     def _swapping(self):
         return {m for saved, outsides in self.SWAPPED_BUTTONS for m in (saved,) + outsides}
-
-    # Buttons with a long and a short text: the short one when the long one does not fit
-    LABEL_FORMS = {"Add": ("Add to list", "Add"), "Acknowledge": ("Acknowledge", "Ack")}
-
-    # The buttons in the swapping places, per selection: saved tunnel, new outside tunnel,
-    # acknowledged outside tunnel
-    BUTTON_SETS = (("Edit", "Duplicate", "Remove"), ("Acknowledge", "Add", "Close & remove"),
-                   ("Edit look", "Add", "Close & remove"))
-
-    # Buttons that turn into icons only, step by step, when even the smallest labels do not
-    # fit: New first, then Settings, then all of them
-    ICON_STEPS = (("New",), ("New", "Settings"), None)
 
     def _layout_toolbar(self):
         """Size the toolbar buttons for the width the window gives it: full size (more room stays
@@ -4250,7 +4241,7 @@ class EasySSHTunnelApp(Gtk.Window):
                 long_text, short_text = self.LABEL_FORMS[name]
                 short = name in visible and button_width[name] < natural + sum(self.TOOLBAR_MIN_EXTRA)
                 if short:
-                    natural = self._toolbar_naturals['labels'][f'{name}|short']
+                    natural = self._toolbar_naturals['labels'][f'{name}|{short_text}']
                 if item.get_label() != (short_text if short else long_text):
                     item.set_label(short_text if short else long_text)
             content = item.get_child().get_child()
@@ -4282,39 +4273,27 @@ class EasySSHTunnelApp(Gtk.Window):
     BUTTON_GAP = (4, 6)
     GROUP_GAP = (12, 21)
 
-    # Full size: (buttons as wide as each other, the buttons whose widest sets that width). Edit,
-    # Duplicate and Remove keep their width of 863011e, and the outside tunnel button in their
-    # place gets the same: Edit look as Edit, Add as Duplicate, Close & remove as Remove.
-    # Edit's and Remove's widths were set by the texts "Add to list" and "Close and remove"
-    # (earlier names of Add and Close & remove); they still are.
-    # Acknowledge (too long for Edit's width) has its own.
-    FULL_WIDTH_GROUPS = ((("Edit", "Edit look"), ("Edit", "Add")),
-                         (("Duplicate", "Add"), ("Duplicate", "Acknowledge", "Edit look")),
-                         (("Remove", "Close & remove"), ("Remove", "_close_and_remove")))
-
     def _toolbar_sizes(self, icon_only):
         """{button: (smallest, full size)}, with the buttons in icon_only as icons only: smallest
-        is the content plus TOOLBAR_MIN_EXTRA; full size the content plus TOOLBAR_EXTRA, or for
-        buttons with their label the width FULL_WIDTH_GROUPS sets"""
+        is the content (with the short text, if any) plus TOOLBAR_MIN_EXTRA; full size the content
+        plus TOOLBAR_EXTRA, or for buttons with their label the widest of their width_like texts"""
         if icon_only is True:
             icon_only = set(self.toolbar_buttons)
         elif not icon_only:
             icon_only = set()
         labels, icons = self._toolbar_naturals['labels'], self._toolbar_naturals['icons']
-        naturals = {n: (icons if n in icon_only else labels)[n] for n in labels}
-        own = {n: w + sum(self.TOOLBAR_EXTRA) for n, w in naturals.items()}
-        label_own = {n: w + sum(self.TOOLBAR_EXTRA) for n, w in labels.items()}
-        full = dict(own)
-        for members, sources in self.FULL_WIDTH_GROUPS:
-            width = max(label_own[n] for n in sources)
-            for n in members:
-                if n not in icon_only:
-                    # never below what the button needs at its smallest
-                    full[n] = max(width, naturals[n] + sum(self.TOOLBAR_MIN_EXTRA))
-        smallest = {n: naturals[n] + sum(self.TOOLBAR_MIN_EXTRA) for n in naturals}
-        for name in self.LABEL_FORMS:
-            if name not in icon_only:
-                smallest[name] = labels[f'{name}|short'] + sum(self.TOOLBAR_MIN_EXTRA)  # short text
+        naturals = {n: (icons if n in icon_only else labels)[n] for n in self.toolbar_buttons}
+        full = {n: w + sum(self.TOOLBAR_EXTRA) for n, w in naturals.items()}
+        smallest = {n: w + sum(self.TOOLBAR_MIN_EXTRA) for n, w in naturals.items()}
+        for name, spec in self.TOOLBAR_BUTTONS.items():
+            if name in icon_only:
+                continue
+            if spec.width_like:
+                width = max(labels[f'{name}|{text}'] for text in spec.width_like) + sum(self.TOOLBAR_EXTRA)
+                # never below what the button needs at its smallest
+                full[name] = max(width, smallest[name])
+            if spec.texts:
+                smallest[name] = labels[f'{name}|{spec.texts[1]}'] + sum(self.TOOLBAR_MIN_EXTRA)
         return {n: (smallest[n], full[n]) for n in naturals}
 
     def _fit_to_screen(self):
@@ -4899,23 +4878,91 @@ class EasySSHTunnelApp(Gtk.Window):
         self._after_acknowledge()
         self.show_message(f"Saved '{saved['name']}' as a tunnel")
 
-    # Toolbar buttons that act on the selected tunnel
-    SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
-    # (saved tunnel button, the outside tunnel buttons that can take its place)
-    SWAPPED_BUTTONS = (("Edit", ("Acknowledge", "Edit look")), ("Duplicate", ("Add",)),
-                       ("Remove", ("Close & remove",)))
+    # The toolbar, in groups (a separator between groups); see ToolbarButton
+    TOOLBAR = (
+        (ToolbarButton("New", "list-add-symbolic", "neutral", "on_add_tunnel", icon_step=1),
+         # Edit, Duplicate and Remove keep their width of 863011e, set by the texts "Add to list"
+         # and "Close and remove" (earlier names of Add and Close & remove); the outside tunnel
+         # buttons in their place get the same, except Acknowledge (too long for Edit's width)
+         ToolbarButton("Edit", "document-edit-symbolic", "neutral", "on_edit_tunnel",
+                       place="edit", width_like=("Edit", "Add to list"), needs_selection=True),
+         ToolbarButton("Duplicate", "edit-copy-symbolic", "neutral", "on_duplicate_tunnel",
+                       "Copy the selected tunnel into a new one", place="duplicate",
+                       width_like=("Duplicate", "Acknowledge", "Edit look"), needs_selection=True),
+         ToolbarButton("Remove", "user-trash-symbolic", "danger", "on_remove_tunnel",
+                       place="remove", width_like=("Remove", "Close and remove"), needs_selection=True),
+         # shown in place of Edit, Duplicate and Remove while an outside tunnel is selected
+         ToolbarButton("Acknowledge", "object-select-symbolic", "warning", "on_acknowledge_external",
+                       "Mark it as seen: it no longer counts in the tray badge while this ssh process runs",
+                       texts=("Acknowledge", "Ack"), place="edit", shows_for="new"),
+         ToolbarButton("Edit look", "applications-graphics-symbolic", "neutral", "on_edit_look",
+                       "Change the name and color; the connection itself stays as the ssh process opened it",
+                       place="edit", shows_for="acknowledged", width_like=("Edit", "Add to list")),
+         ToolbarButton("Add", "list-add-symbolic", "neutral", "on_keep_external",
+                       "Save this tunnel, opened outside the app, as a permanent entry",
+                       texts=("Add to list", "Add"), place="duplicate", shows_for="outside",
+                       width_like=("Duplicate", "Acknowledge", "Edit look")),
+         ToolbarButton("Close & remove", "window-close-symbolic", "danger", "on_close_external",
+                       "Close this tunnel and take it out of the list", place="remove",
+                       shows_for="outside", width_like=("Remove", "Close and remove"))),
+        (ToolbarButton("Start all", "media-skip-forward-symbolic", "success", "on_start_all",
+                       "Start every tunnel that is not open yet"),
+         ToolbarButton("Stop all", "process-stop-symbolic", "danger", "on_stop_all",
+                       "Stop every tunnel started by this app"),
+         ToolbarButton("Start", "media-playback-start-symbolic", "success", "on_start_tunnel",
+                       needs_selection=True),
+         ToolbarButton("Stop", "media-playback-stop-symbolic", "danger", "on_stop_tunnel",
+                       needs_selection=True)),
+        (ToolbarButton("Terminal", "utilities-terminal-symbolic", "neutral", "on_open_terminal",
+                       "Open an ssh session to this host in the default terminal", needs_selection=True),
+         ToolbarButton("Mount", "folder-remote-symbolic", "neutral", "on_mount_remote",
+                       "Mount this host's files (from /) under ~/mnt with sshfs, to open them like local folders",
+                       needs_selection=True)),
+        (ToolbarButton("Settings", "emblem-system-symbolic", "neutral", "on_open_settings",
+                       "Import, export, ZeroOmega and site history", icon_step=2),),
+    )
+
+    @classmethod
+    def _derive_toolbar(cls):
+        """The tables the toolbar code uses, from TOOLBAR"""
+        specs = [spec for group in cls.TOOLBAR for spec in group]
+        cls.TOOLBAR_BUTTONS = {spec.key: spec for spec in specs}
+        places = {}
+        for spec in specs:
+            if spec.place:
+                places.setdefault(spec.place, []).append(spec)
+        # (the saved tunnel button, the buttons that can take its place), per place
+        cls.SWAPPED_BUTTONS = tuple(
+            (next(s.key for s in members if s.shows_for == 'saved'),
+             tuple(s.key for s in members if s.shows_for != 'saved')) for members in places.values())
+
+        def shown(kind):
+            return tuple(next(s.key for s in members
+                              if s.shows_for == kind or (s.shows_for == 'outside' and kind != 'saved'))
+                         for members in places.values())
+        # the buttons in the places per selection: saved, new outside, acknowledged outside tunnel
+        cls.SHOWN_FOR = {kind: shown(kind) for kind in ('saved', 'new', 'acknowledged')}
+        cls.BUTTON_SETS = tuple(cls.SHOWN_FOR.values())
+        # buttons with a long and a short text
+        cls.LABEL_FORMS = {spec.key: spec.texts for spec in specs if spec.texts}
+        # icon-only buttons per step; None: all of them
+        steps = sorted({spec.icon_step for spec in specs})
+        cls.ICON_STEPS = tuple(tuple(s.key for s in specs if s.icon_step <= step)
+                               for step in steps[:-1]) + (None,)
+        cls.SELECTION_BUTTONS = tuple(spec.key for spec in specs if spec.needs_selection)
 
     def on_selection_changed(self, selection=None):
         selected = self._selected_config()
         external = bool(selected and selected.get('external'))
         for name in self.SELECTION_BUTTONS:
             self.toolbar_buttons[name].set_sensitive(selected is not None)
-        # an outside tunnel: Acknowledge while it is new, then Edit look in that place
+        # an outside tunnel: the buttons for a new one until it is acknowledged
         new = external and self._new_external_key(selected) is not None
-        shown = {"Add", "Close & remove", "Acknowledge" if new else "Edit look"} if external else set()
+        shown = self.SHOWN_FOR[('new' if new else 'acknowledged') if external else 'saved']
         changed = False
         for saved, outsides in self.SWAPPED_BUTTONS:
-            for name, visible in ((saved, not external),) + tuple((n, n in shown) for n in outsides):
+            for name in (saved,) + outsides:
+                visible = name in shown
                 if self.toolbar_buttons[name].get_visible() != visible:
                     self.toolbar_buttons[name].set_visible(visible)
                     changed = True
@@ -6135,6 +6182,9 @@ class EasySSHTunnelApp(Gtk.Window):
         self.tunnel_manager.cleanup()
         Gtk.main_quit()
         return True
+
+
+EasySSHTunnelApp._derive_toolbar()
 
 
 class SSHTunnelIndicator:
