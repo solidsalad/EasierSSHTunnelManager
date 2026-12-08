@@ -3563,6 +3563,8 @@ class EasySSHTunnelApp(Gtk.Window):
             label, icon, variant, handler, tooltip = spec
             self._button_tooltips[label] = tooltip
             button = Gtk.ToolButton()
+            # each button its own width (GTK makes icon-only buttons as wide as the widest)
+            button.set_homogeneous(False)
             button.set_label(label)
             button.set_icon_widget(self._create_toolbar_icon(icon))
             if tooltip:
@@ -3869,7 +3871,7 @@ class EasySSHTunnelApp(Gtk.Window):
             background-image: none;
             text-shadow: none;
             box-shadow: none;
-            margin-right: 4px;
+            margin-right: 6px;
         }
 
         toolbar.manage-tunnel-toolbar toolbutton button image,
@@ -4028,9 +4030,9 @@ class EasySSHTunnelApp(Gtk.Window):
         if not self._toolbar_sized_window:
             # first time on screen: as wide as the full-size toolbar, if the screen allows
             self._toolbar_sized_window = True
-            labels = self._toolbar_naturals['labels']
-            full = sum(labels[n] for n in visible) + self._toolbar_separators \
-                + 2 * self.TOOLBAR_EXTRA * len(visible) + 2 * self.get_border_width() + 4
+            sizes = self._toolbar_sizes(False)
+            full = sum(sizes[n][1] for n in visible) + self._toolbar_separators \
+                + 2 * self.get_border_width() + 4
             monitor = self.get_display().get_monitor_at_window(self.get_window()) \
                 if self.get_window() is not None else None
             limit = monitor.get_workarea().width - 40 if monitor is not None else full
@@ -4039,17 +4041,46 @@ class EasySSHTunnelApp(Gtk.Window):
                 return
         width = self._toolbar_space - 2  # a little slack for rounding
         for icons in (False, True):
-            naturals = self._toolbar_naturals['icons' if icons else 'labels']
-            base = sum(naturals[n] for n in visible) + self._toolbar_separators
-            if width >= base:
+            sizes = self._toolbar_sizes(icons)
+            low = sum(sizes[n][0] for n in visible) + self._toolbar_separators
+            if width >= low:
                 break
-        extra = max(0, min(self.TOOLBAR_EXTRA, (width - base) // (2 * len(visible)))) if visible else 0
+        # Every button gives up the same number of pixels, but none below its own minimum; so
+        # buttons with more spare room keep shrinking after the others reached theirs
+        spare = {n: sizes[n][1] - sizes[n][0] for n in visible}
+        excess = sum(sizes[n][1] for n in visible) + self._toolbar_separators - width
+        cut = 0
+        if excess > 0:
+            left, ranges = excess, sorted(spare.values())
+            for index, room in enumerate(ranges):
+                share = len(ranges) - index  # buttons that still have room
+                if (room - cut) * share >= left:
+                    cut += -(-left // share)  # round up
+                    break
+                left -= (room - cut) * share
+                cut = room
         if icons != self._toolbar_icons:
             self._set_toolbar_icons(icons)
         for name, item in self.toolbar_buttons.items():
-            want = naturals[name] + 2 * extra if name in visible else -1
+            want = sizes[name][1] - min(spare[name], cut) if name in visible else -1
             if item.get_size_request()[0] != want:
                 item.set_size_request(want, -1)
+
+    # Full size as the toolbar was at 863011e: Edit as wide as Add to list, Duplicate as
+    # Acknowledge and Edit look, Remove as Close and remove
+    FULL_WIDTH_GROUPS = (("Edit", "Add to list"), ("Duplicate", "Acknowledge", "Edit look"),
+                         ("Remove", "Close and remove"))
+
+    def _toolbar_sizes(self, icons):
+        """{button: (smallest, full size)}: smallest is its content with minimal padding; full
+        size adds TOOLBAR_EXTRA a side, with FULL_WIDTH_GROUPS as wide as their widest member"""
+        naturals = self._toolbar_naturals['icons' if icons else 'labels']
+        full = {n: w + 2 * self.TOOLBAR_EXTRA for n, w in naturals.items()}
+        for group in self.FULL_WIDTH_GROUPS:
+            widest = max(full[n] for n in group)
+            for n in group:
+                full[n] = widest
+        return {n: (naturals[n], full[n]) for n in naturals}
 
     def _fit_to_screen(self):
         """Open as wide as the toolbar and 420 px tall, but never larger than the screen"""
