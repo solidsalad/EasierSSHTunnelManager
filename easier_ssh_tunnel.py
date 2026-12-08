@@ -3574,10 +3574,10 @@ class EasySSHTunnelApp(Gtk.Window):
             toolbar.insert(button, position)
             self.toolbar_buttons[label] = button
 
-        # The toolbar follows the window width in three levels, each sizing smoothly: full size
-        # (more width stays empty on the right); labels with 0 to TOOLBAR_EXTRA px of extra room a
-        # side, the same for every button; icons only once not every label fits, again 0 to
-        # TOOLBAR_EXTRA. Only below the icon row does it scroll sideways. The list scrolls on its own.
+        # The toolbar follows the window width (see _layout_toolbar): full size, with more width
+        # empty on the right; then the gaps shrink, then every button's padding from TOOLBAR_EXTRA
+        # to TOOLBAR_MIN_EXTRA; then icons only, the same way. Only below the icon row does it
+        # scroll sideways. The list scrolls on its own.
         self.toolbar = toolbar
         self._toolbar_icons = False
         self._toolbar_naturals = None  # {'labels'|'icons': {button: width}}, measured on screen once
@@ -3990,11 +3990,11 @@ class EasySSHTunnelApp(Gtk.Window):
         icon.get_style_context().add_class("toolbar-button-icon")
         return icon
 
-    # Extra room beside a toolbar button's content, per side, at most: on top of the 4 px of
-    # CSS padding this gives 15 px at full size
-    TOOLBAR_EXTRA = 11
-    # ...and at least, before icons only: padding from 10 px (smallest) to 15 px (full size)
-    TOOLBAR_MIN_EXTRA = 6
+    # Extra room beside a toolbar button's content (on top of 4 px CSS padding), (left, right):
+    # at full size 15 px before the icon and 14 px after the text, at the smallest (before icons
+    # only) 10 and 7 px
+    TOOLBAR_EXTRA = (11, 10)
+    TOOLBAR_MIN_EXTRA = (6, 3)
 
     def _toolbar_style(self, icons):
         """Icons only, or icons with labels (icon on the left, the label centered in the rest)"""
@@ -4107,17 +4107,24 @@ class EasySSHTunnelApp(Gtk.Window):
                 item.get_child().set_margin_end(margin)
             if item.get_size_request()[0] != want:
                 item.set_size_request(want, -1)
-            # Up to TOOLBAR_EXTRA of the extra room goes to each side, like the old fixed padding:
-            # the icon sits that far in, and the label is centered between the icon and the right
-            # inset, as at 863011e. Icon-only buttons stay centered.
+            # The extra room goes to the left and right edge, from TOOLBAR_MIN_EXTRA to
+            # TOOLBAR_EXTRA at the same rate; beyond that (Edit, Duplicate, Remove at full size)
+            # the label is centered between the icon and the right edge, as at 863011e.
+            # Icon-only buttons stay centered.
             content = item.get_child().get_child()
             if content is not None:
-                inset = 0 if icons or name not in visible else \
-                    min(self.TOOLBAR_EXTRA, (sizes[name][1] - min(spare[name], cut) - sizes[name][0]) // 2)
-                if content.get_margin_start() != inset:
-                    content.set_margin_start(inset)
-                if content.get_margin_end() != inset:
-                    content.set_margin_end(inset)
+                left = right = 0
+                if not icons and name in visible:
+                    room = sizes[name][1] - min(spare[name], cut) - self._toolbar_naturals['labels'][name]
+                    low, high = sum(self.TOOLBAR_MIN_EXTRA), sum(self.TOOLBAR_EXTRA)
+                    t = max(0.0, min(1.0, (room - low) / (high - low)))
+                    left = self.TOOLBAR_MIN_EXTRA[0] + round(t * (self.TOOLBAR_EXTRA[0] - self.TOOLBAR_MIN_EXTRA[0]))
+                    right = min(room - left, self.TOOLBAR_MIN_EXTRA[1]
+                                + round(t * (self.TOOLBAR_EXTRA[1] - self.TOOLBAR_MIN_EXTRA[1])))
+                if content.get_margin_start() != left:
+                    content.set_margin_start(left)
+                if content.get_margin_end() != right:
+                    content.set_margin_end(right)
         # Wider than computed: the measured widths are stale (font or scale changed without a
         # signal); measure once more on the next layout
         planned = sum(item.get_size_request()[0] for item in self.toolbar_buttons.values() if item.get_visible()) \
@@ -4139,15 +4146,15 @@ class EasySSHTunnelApp(Gtk.Window):
                          ("Remove", "Close and remove"))
 
     def _toolbar_sizes(self, icons):
-        """{button: (smallest, full size)}: smallest is its content with TOOLBAR_MIN_EXTRA a side;
-        full size adds TOOLBAR_EXTRA a side, with FULL_WIDTH_GROUPS as wide as their widest member"""
+        """{button: (smallest, full size)}: smallest is its content plus TOOLBAR_MIN_EXTRA; full
+        size its content plus TOOLBAR_EXTRA, with FULL_WIDTH_GROUPS as wide as their widest member"""
         naturals = self._toolbar_naturals['icons' if icons else 'labels']
-        full = {n: w + 2 * self.TOOLBAR_EXTRA for n, w in naturals.items()}
+        full = {n: w + sum(self.TOOLBAR_EXTRA) for n, w in naturals.items()}
         for group in self.FULL_WIDTH_GROUPS:
             widest = max(full[n] for n in group)
             for n in group:
                 full[n] = widest
-        return {n: (naturals[n] + 2 * self.TOOLBAR_MIN_EXTRA, full[n]) for n in naturals}
+        return {n: (naturals[n] + sum(self.TOOLBAR_MIN_EXTRA), full[n]) for n in naturals}
 
     def _fit_to_screen(self):
         """Open as wide as the toolbar and 420 px tall, but never larger than the screen"""
