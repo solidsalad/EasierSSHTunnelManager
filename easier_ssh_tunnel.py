@@ -70,7 +70,7 @@ TUNNEL_PALETTE = ["#7eb26d", "#eab839", "#6ed0e0", "#ef843c",
 
 # Colors with "Generate colors" off in Settings
 PLAIN_NEW_COLOR = "#4e9c4e"       # tunnels you create, import or add to the list
-PLAIN_EXTERNAL_COLOR = "#474747"  # tunnels opened outside the app
+PLAIN_EXTERNAL_COLOR = "#817f8b"  # tunnels opened outside the app
 
 HEX_RE = re.compile(r'^#?([0-9a-fA-F]{6})$')
 
