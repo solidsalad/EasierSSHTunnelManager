@@ -4134,12 +4134,19 @@ class EasySSHTunnelApp(Gtk.Window):
         # switches at the same width whichever is selected
         fixed = [n for n in visible if n not in {m for saved, outsides in self.SWAPPED_BUTTONS
                                                      for m in (saved,) + outsides}]
+        everything = set(self.toolbar_buttons)
+
         def smallest(icon_only):
+            if icon_only and icon_only != everything:
+                # an in-between step: the other buttons as at the smallest all-labels toolbar,
+                # these as icons at full size (see below)
+                labels, icons = self._toolbar_sizes(set()), self._toolbar_sizes(icon_only)
+                turned = [n for n in visible if n in icon_only]
+                return smallest(set()) - sum(labels[n][0] for n in turned) + sum(icons[n][1] for n in turned)
             sizes = self._toolbar_sizes(icon_only)
             widest_set = max(sum(sizes[n][0] for n in button_set) for button_set in self.BUTTON_SETS)
             return sum(sizes[n][0] for n in fixed) + widest_set + gaps * self.BUTTON_GAP[0] \
                 + seps * self.GROUP_GAP[0]
-        everything = set(self.toolbar_buttons)
         steps = [set()] + [set(step) if step else everything for step in self.ICON_STEPS]
         # The window gets no narrower than the smallest all-icons toolbar
         narrowest = smallest(everything)
@@ -4150,75 +4157,92 @@ class EasySSHTunnelApp(Gtk.Window):
             if width >= smallest(step):
                 icon_only = step
                 break
-        sizes = self._toolbar_sizes(icon_only)
-        # The three swapping buttons count as one block, as wide as Edit, Duplicate and Remove at
-        # full size, whichever buttons are showing: so the buttons after it line up either way
-        block = [n for n in visible if n in self._swapping]
-        others = [n for n in visible if n not in self._swapping]
-        block_full = sum(sizes[n][1] for n in self.BUTTON_SETS[0])
-        block_min = max(sum(sizes[n][0] for n in button_set) for button_set in self.BUTTON_SETS)
+        def plan(width, icon_only):
+            """Widths of buttons, gaps after them and group gaps for this width"""
+            sizes = self._toolbar_sizes(icon_only)
+            # The three swapping buttons count as one block, as wide as Edit, Duplicate and Remove at
+            # full size, whichever buttons are showing: so the buttons after it line up either way
+            block = [n for n in visible if n in self._swapping]
+            others = [n for n in visible if n not in self._swapping]
+            block_full = sum(sizes[n][1] for n in self.BUTTON_SETS[0])
+            block_min = max(sum(sizes[n][0] for n in button_set) for button_set in self.BUTTON_SETS)
 
-        gap_room = gaps * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]) + seps * (self.GROUP_GAP[1] - self.GROUP_GAP[0])
-        excess = sum(sizes[n][1] for n in others) + (block_full if block else 0) \
-            + gaps * self.BUTTON_GAP[1] + seps * self.GROUP_GAP[1] - width
-        # 1. the gaps between buttons and between groups shrink together, linearly
-        share = min(1.0, max(0.0, excess / gap_room)) if gap_room else 1.0
-        gap = self.BUTTON_GAP[1] - math.ceil(share * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]))
-        group_gap = self.GROUP_GAP[1] - math.ceil(share * (self.GROUP_GAP[1] - self.GROUP_GAP[0]))
-        excess -= gaps * (self.BUTTON_GAP[1] - gap) + seps * (self.GROUP_GAP[1] - group_gap)
-        # 2. then every button gives up the same number of pixels, but none below its own
-        # smallest; so buttons with more spare room keep shrinking after the others reached theirs.
-        # The block counts as three buttons.
-        parts = {n: (sizes[n][1] - sizes[n][0], 1) for n in others}
-        if block:
-            parts['_block'] = (max(0, block_full - block_min), len(block))
-        cut = self._even_cut(parts, excess)
-        button_width = {n: sizes[n][1] - min(parts[n][0], cut) for n in others}
-        if block:
-            block_width = block_full - min(parts['_block'][0], cut * len(block))
-            # inside the block each button gives up the same, from its own full size
-            inner = {n: (sizes[n][1] - sizes[n][0], 1) for n in block}
-            inner_cut = self._even_cut(inner, sum(sizes[n][1] for n in block) - block_width)
-            for n in block:
-                button_width[n] = sizes[n][1] - min(inner[n][0], inner_cut)
-            # whole pixels: what the round-up took too much goes back, to buttons below full size
-            short = block_width - sum(button_width[n] for n in block)
-            while short > 0:
-                grow = [n for n in block if button_width[n] < sizes[n][1]] or block
-                for n in grow[:short]:
-                    button_width[n] += 1
-                short -= len(grow[:short])
-        # Whole pixels: the rounding leaves a few over; they go back (to buttons with room, then
-        # gaps), so the toolbar's right edge lines up with the list's
-        # no gap after the last button, as before
-        button_gap = {n: (gap if n != visible[-1] else 0) for n in visible}
-        group_gaps = [group_gap] * seps
-        over = width - sum(button_width.values()) - sum(button_gap.values()) - sum(group_gaps)
-        if over > 0 and (cut or gap < self.BUTTON_GAP[1] or group_gap < self.GROUP_GAP[1]):
-            room = [('b', n) for n in sorted(others, key=lambda n: -(sizes[n][1] - button_width[n]))
-                    if button_width[n] < sizes[n][1]]
-            room += [('g', n) for n in visible[:-1] if button_gap[n] < self.BUTTON_GAP[1]]
-            room += [('s', i) for i in range(seps) if group_gaps[i] < self.GROUP_GAP[1]]
-            while over > 0 and room:
-                for kind, key in list(room):
-                    if over == 0:
-                        break
-                    if kind == 'b':
-                        button_width[key] += 1
-                        full = button_width[key] >= sizes[key][1]
-                    elif kind == 'g':
-                        button_gap[key] += 1
-                        full = button_gap[key] >= self.BUTTON_GAP[1]
-                    else:
-                        group_gaps[key] += 1
-                        full = group_gaps[key] >= self.GROUP_GAP[1]
-                    over -= 1
-                    if full:
-                        room.remove((kind, key))
-        if over > 0 and group_gaps:
-            # every button at its largest: the rest goes before the last group (Settings), so the
-            # right edges still line up
-            group_gaps[-1] += over
+            gap_room = gaps * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]) + seps * (self.GROUP_GAP[1] - self.GROUP_GAP[0])
+            excess = sum(sizes[n][1] for n in others) + (block_full if block else 0) \
+                + gaps * self.BUTTON_GAP[1] + seps * self.GROUP_GAP[1] - width
+            # 1. the gaps between buttons and between groups shrink together, linearly
+            share = min(1.0, max(0.0, excess / gap_room)) if gap_room else 1.0
+            gap = self.BUTTON_GAP[1] - math.ceil(share * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]))
+            group_gap = self.GROUP_GAP[1] - math.ceil(share * (self.GROUP_GAP[1] - self.GROUP_GAP[0]))
+            excess -= gaps * (self.BUTTON_GAP[1] - gap) + seps * (self.GROUP_GAP[1] - group_gap)
+            # 2. then every button gives up the same number of pixels, but none below its own
+            # smallest; so buttons with more spare room keep shrinking after the others reached theirs.
+            # The block counts as three buttons.
+            parts = {n: (sizes[n][1] - sizes[n][0], 1) for n in others}
+            if block:
+                parts['_block'] = (max(0, block_full - block_min), len(block))
+            cut = self._even_cut(parts, excess)
+            button_width = {n: sizes[n][1] - min(parts[n][0], cut) for n in others}
+            if block:
+                block_width = block_full - min(parts['_block'][0], cut * len(block))
+                # inside the block each button gives up the same, from its own full size
+                inner = {n: (sizes[n][1] - sizes[n][0], 1) for n in block}
+                inner_cut = self._even_cut(inner, sum(sizes[n][1] for n in block) - block_width)
+                for n in block:
+                    button_width[n] = sizes[n][1] - min(inner[n][0], inner_cut)
+                # whole pixels: what the round-up took too much goes back, to buttons below full size
+                short = block_width - sum(button_width[n] for n in block)
+                while short > 0:
+                    grow = [n for n in block if button_width[n] < sizes[n][1]] or block
+                    for n in grow[:short]:
+                        button_width[n] += 1
+                    short -= len(grow[:short])
+            # Whole pixels: the rounding leaves a few over; they go back (to buttons with room, then
+            # gaps), so the toolbar's right edge lines up with the list's
+            # no gap after the last button, as before
+            button_gap = {n: (gap if n != visible[-1] else 0) for n in visible}
+            group_gaps = [group_gap] * seps
+            over = width - sum(button_width.values()) - sum(button_gap.values()) - sum(group_gaps)
+            if over > 0 and (cut or gap < self.BUTTON_GAP[1] or group_gap < self.GROUP_GAP[1]):
+                room = [('b', n) for n in sorted(others, key=lambda n: -(sizes[n][1] - button_width[n]))
+                        if button_width[n] < sizes[n][1]]
+                room += [('g', n) for n in visible[:-1] if button_gap[n] < self.BUTTON_GAP[1]]
+                room += [('s', i) for i in range(seps) if group_gaps[i] < self.GROUP_GAP[1]]
+                while over > 0 and room:
+                    for kind, key in list(room):
+                        if over == 0:
+                            break
+                        if kind == 'b':
+                            button_width[key] += 1
+                            full = button_width[key] >= sizes[key][1]
+                        elif kind == 'g':
+                            button_gap[key] += 1
+                            full = button_gap[key] >= self.BUTTON_GAP[1]
+                        else:
+                            group_gaps[key] += 1
+                            full = group_gaps[key] >= self.GROUP_GAP[1]
+                        over -= 1
+                        if full:
+                            room.remove((kind, key))
+            if over > 0 and group_gaps:
+                # every button at its largest: the rest goes before the last group (Settings), so the
+                # right edges still line up
+                group_gaps[-1] += over
+            return sizes, button_width, button_gap, group_gaps
+
+        if icon_only and icon_only != everything:
+            # An in-between step (New and Settings as icons): the buttons with their label stay as
+            # they were just before (the smallest all-labels toolbar), the turned buttons take their
+            # full icon size, and the room they free goes before the last group; so no button jumps
+            # in size. With less room that gap shrinks, then all buttons turn into icons.
+            _sizes, button_width, button_gap, group_gaps = plan(smallest(set()), set())
+            sizes = self._toolbar_sizes(icon_only)
+            for n in visible:
+                if n in icon_only:
+                    button_width[n] = sizes[n][1]
+            group_gaps[-1] += width - sum(button_width.values()) - sum(button_gap.values()) - sum(group_gaps)
+        else:
+            sizes, button_width, button_gap, group_gaps = plan(width, icon_only)
         if icon_only != getattr(self, '_toolbar_icon_set', None):
             self._set_icon_buttons(icon_only)
         for item, size in zip(self._toolbar_separator_items, group_gaps):
@@ -4919,7 +4943,7 @@ class EasySSHTunnelApp(Gtk.Window):
                        "Mount this host's files (from /) under ~/mnt with sshfs, to open them like local folders",
                        needs_selection=True)),
         (ToolbarButton("Settings", "emblem-system-symbolic", "neutral", "on_open_settings",
-                       "Import, export, ZeroOmega and site history", icon_step=2),),
+                       "Import, export, ZeroOmega and site history", icon_step=1),),
     )
 
     @classmethod
