@@ -4181,20 +4181,25 @@ class EasySSHTunnelApp(Gtk.Window):
     BUTTON_GAP = (4, 6)
     GROUP_GAP = (12, 21)
 
-    # Full size as the toolbar was at 863011e: Edit as wide as Add to list, Duplicate as
-    # Acknowledge and Edit look, Remove as Close and remove
-    FULL_WIDTH_GROUPS = (("Edit", "Add to list"), ("Duplicate", "Acknowledge", "Edit look"),
-                         ("Remove", "Close and remove"))
+    # Full size: (buttons as wide as each other, the buttons whose widest sets that width). Edit,
+    # Duplicate and Remove keep their width of 863011e, and the outside tunnel button in their
+    # place gets the same: Edit look as Edit, Add to list as Duplicate, Close and remove as Remove.
+    # Acknowledge (too long for Edit's width) has its own.
+    FULL_WIDTH_GROUPS = ((("Edit", "Edit look"), ("Edit", "Add to list")),
+                         (("Duplicate", "Add to list"), ("Duplicate", "Acknowledge", "Edit look")),
+                         (("Remove", "Close and remove"), ("Remove", "Close and remove")))
 
     def _toolbar_sizes(self, icons):
         """{button: (smallest, full size)}: smallest is its content plus TOOLBAR_MIN_EXTRA; full
-        size its content plus TOOLBAR_EXTRA, with FULL_WIDTH_GROUPS as wide as their widest member"""
+        size its content plus TOOLBAR_EXTRA, or the width FULL_WIDTH_GROUPS sets"""
         naturals = self._toolbar_naturals['icons' if icons else 'labels']
-        full = {n: w + sum(self.TOOLBAR_EXTRA) for n, w in naturals.items()}
-        for group in self.FULL_WIDTH_GROUPS:
-            widest = max(full[n] for n in group)
-            for n in group:
-                full[n] = widest
+        own = {n: w + sum(self.TOOLBAR_EXTRA) for n, w in naturals.items()}
+        full = dict(own)
+        for members, sources in self.FULL_WIDTH_GROUPS:
+            width = max(own[n] for n in sources)
+            for n in members:
+                # never below what the button needs at its smallest
+                full[n] = max(width, naturals[n] + sum(self.TOOLBAR_MIN_EXTRA))
         return {n: (naturals[n] + sum(self.TOOLBAR_MIN_EXTRA), full[n]) for n in naturals}
 
     def _fit_to_screen(self):
