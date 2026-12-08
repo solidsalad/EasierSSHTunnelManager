@@ -3489,6 +3489,7 @@ class EasySSHTunnelApp(Gtk.Window):
 
         # Info icon at the end of every row (lighter on the selected row and under the pointer): the tunnel's usage
         self._hover = (None, False)  # (row path string, pointer over the icon)
+        self._info_open = None  # id of the tunnel whose info panel is open
         renderer = Gtk.CellRendererPixbuf()
         renderer.set_padding(8, 0)
         self.info_column = Gtk.TreeViewColumn("", renderer)
@@ -3917,7 +3918,9 @@ class EasySSHTunnelApp(Gtk.Window):
         path = model.get_path(treeiter)
         hover_path, on_icon = self._hover
         selected = self.tunnel_view.get_selection().path_is_selected(path)
-        cell.set_property('pixbuf', info_icon_pixbuf((selected, on_icon and hover_path == path.to_string())))
+        # hovered colors under the pointer and while the icon's info panel is open
+        lit = (on_icon and hover_path == path.to_string()) or model[treeiter][7].get('id') == self._info_open
+        cell.set_property('pixbuf', info_icon_pixbuf((selected, lit)))
 
     def _set_hover(self, path, on_icon):
         if (path, on_icon) != self._hover:
@@ -3936,7 +3939,17 @@ class EasySSHTunnelApp(Gtk.Window):
         x, y = view.convert_bin_window_to_widget_coords(area.x, area.y)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = x, y, area.width, area.height
-        return TunnelInfoPopover(self, self.tunnel_store[path][7], rect)
+        config = self.tunnel_store[path][7]
+        popover = TunnelInfoPopover(self, config, rect)
+        self._info_open = config.get('id')
+        popover.connect("closed", self._on_info_closed, config.get('id'))
+        view.queue_draw()
+        return popover
+
+    def _on_info_closed(self, _popover, tunnel_id):
+        if self._info_open == tunnel_id:
+            self._info_open = None
+            self.tunnel_view.queue_draw()
 
     def _on_query_tooltip(self, view, x, y, keyboard, tooltip):
         """The info icon: a short usage summary; elsewhere on a row: its message"""
