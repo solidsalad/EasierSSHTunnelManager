@@ -3923,13 +3923,14 @@ class EasySSHTunnelApp(Gtk.Window):
                 desktop_notify(f"Tunnel '{row[7].get('name', '')}' stopped",
                                message or "The connection went down")
             last[tunnel_id] = status
-        if len(last) > len(self.tunnel_store):
-            listed = {row[7].get('id') for row in self.tunnel_store}
-            for tunnel_id in [k for k in last if k not in listed]:
-                del last[tunnel_id]
             switch_on = status in ON_STATUSES
             if (row[4], row[5], row[6], row[8]) != (status, status_color, message, switch_on):
                 row[4], row[5], row[6], row[8] = status, status_color, message, switch_on
+        if len(last) > len(self.tunnel_store):
+            # forget tunnels that left the list
+            listed = {row[7].get('id') for row in self.tunnel_store}
+            for tunnel_id in [k for k in last if k not in listed]:
+                del last[tunnel_id]
         return True
 
     def _sample_traffic(self):
