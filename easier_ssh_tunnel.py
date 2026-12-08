@@ -1851,8 +1851,8 @@ def mark_pixbuf(mark, hex_color, size=16):
 
 
 # Info icon shades (disc, "i"): other rows, the selected or hovered row, the pointer on the icon
-INFO_ICON_SHADES = {'dim': ("#2b313c", "#4b5466"), 'normal': ("#4a5265", "#7d8699"),
-                    'bright': ("#5d667b", "#e4e7ec")}
+INFO_ICON_SHADES = {'dim': ("#171a1d", "#2c323c"), 'normal': ("#303744", "#414a59"),
+                    'bright': ("#545f71", "#6a7790")}
 _INFO_ICONS = {}
 
 
