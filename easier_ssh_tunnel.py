@@ -3458,17 +3458,17 @@ class EasySSHTunnelApp(Gtk.Window):
 
         buttons = [
             ("Add", "list-add-symbolic", "toolbar-button-neutral", self.on_add_tunnel, None),
+            ("Edit", "document-edit-symbolic", "toolbar-button-neutral", self.on_edit_tunnel, None),
             ("Duplicate", "edit-copy-symbolic", "toolbar-button-neutral", self.on_duplicate_tunnel,
              "Copy the selected tunnel into a new one"),
-            ("Edit", "document-edit-symbolic", "toolbar-button-neutral", self.on_edit_tunnel, None),
             ("Remove", "user-trash-symbolic", "toolbar-button-danger", self.on_remove_tunnel, None),
             # shown in place of Edit, Duplicate and Remove while an outside tunnel is selected
-            ("Add to list", "list-add-symbolic", "toolbar-button-neutral", self.on_keep_external,
-             "Save this tunnel, opened outside the app, as a permanent entry"),
             ("Acknowledge", "object-select-symbolic", "toolbar-button-warning", self.on_acknowledge_external,
              "Mark it as seen: it no longer counts in the tray badge while this ssh process runs"),
             ("Edit look", "applications-graphics-symbolic", "toolbar-button-neutral", self.on_edit_look,
              "Change the name and color; the connection itself stays as the ssh process opened it"),
+            ("Add to list", "list-add-symbolic", "toolbar-button-neutral", self.on_keep_external,
+             "Save this tunnel, opened outside the app, as a permanent entry"),
             ("Close and remove", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
              "Close this tunnel and take it out of the list"),
             None,
@@ -4529,7 +4529,7 @@ class EasySSHTunnelApp(Gtk.Window):
     # Toolbar buttons that act on the selected tunnel
     SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
     # (saved tunnel button, the outside tunnel buttons that can take its place)
-    SWAPPED_BUTTONS = (("Duplicate", ("Add to list",)), ("Edit", ("Acknowledge", "Edit look")),
+    SWAPPED_BUTTONS = (("Edit", ("Acknowledge", "Edit look")), ("Duplicate", ("Add to list",)),
                        ("Remove", ("Close and remove",)))
 
     def on_selection_changed(self, selection=None):
