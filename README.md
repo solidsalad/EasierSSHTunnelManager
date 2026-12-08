@@ -93,7 +93,7 @@
   - Start all or stop all tunnels at once
   - View tunnel status in real-time, with the last ssh error (for example a port that is already in use) in the Messages column
   - Open an interactive ssh session to a tunnel's host in the default terminal
-  - Tunnels opened outside the app (a plain `ssh -D/-L` in a terminal, or a forward on a shared ControlMaster connection) appear in the list as External while they are open; select one to **Add to list** (a permanent entry), **Acknowledge** it (clears it from the tray badge) or **Close and remove** it. They stay listed until logout, and their switch can start them from the app
+  - Tunnels opened outside the app (a plain `ssh -D/-L` in a terminal, or a forward on a shared ControlMaster connection) appear in the list as External while they are open; select one to **Add** it (a permanent entry), **Acknowledge** it (clears it from the tray badge) or **Close and remove** it. They stay listed until logout, and their switch can start them from the app
   - Duplicate a tunnel with the next free port and a neighbouring shade of its color
   - Export SOCKS tunnels to ZeroOmega, optionally with auto switch rules learned per tunnel
   - Persistent configuration storage
@@ -214,7 +214,7 @@ The application will start minimized to the system tray. Look for the network ic
 
 1. Click **"Manage Tunnels..."** from the tray menu or run with `--no-indicator`
 2. Use the toolbar buttons:
-   - **Add** - Create a new tunnel configuration
+   - **New** - Create a new tunnel configuration
    - **Edit** - Modify an existing tunnel
    - **Duplicate** - Open Add prefilled with the selected tunnel, the next free local port and a neighbouring shade of its color
    - **Remove** - Delete a tunnel configuration, after an "are you sure" (Cancel is the default)
@@ -295,7 +295,7 @@ Until you acknowledge it, such a tunnel counts in the tray badge and its message
 |---|---|
 | **Acknowledge** (orange) | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
 | **Edit look** (in Acknowledge's place once acknowledged) | Changes its name and color; the connection settings are shown but stay as the ssh process opened them |
-| **Add to list** | Saves it as a permanent tunnel entry (also acknowledges it); a running tunnel keeps running |
+| **Add** | Saves it as a permanent tunnel entry (also acknowledges it); a running tunnel keeps running |
 | **Close and remove** (red) | Stops it (asks first when an ssh process outside the app holds it) and takes it out of the list |
 
 ### Tunnel Info
@@ -304,7 +304,7 @@ The round **i** at the end of each row (dark, lighter on the selected or hovered
 
 In the tray menu, a new one has a submenu instead of the on/off click: **✓ Acknowledge** and **✕ Close and remove** (a saved tunnel held by an outside ssh only gets ✓). Once acknowledged, its row switches it on and off like any other.
 
-Each one gets a random color (not too dark or light, away from the colors in use), which **Add to list** keeps.
+Each one gets a random color (not too dark or light, away from the colors in use), which **Add** keeps.
 
 **Settings > Colors > Generate colors** (on by default) switches this off: tunnels opened outside the app are then grey (`#817f8b`), and tunnels you create, import or add to the list green (`#4e9c4e`). With it on, new tunnels take the next palette color.
 
@@ -312,7 +312,7 @@ Each one gets a random color (not too dark or light, away from the colors in use
 
 ### Adding a Tunnel
 
-1. Click the **Add** button in the toolbar
+1. Click the **New** button in the toolbar
 2. Fill in the tunnel configuration:
    - **Tunnel Name**: A descriptive name for this tunnel
    - **Color**: Click the color to open the picker, or type a hex value like `#7eb26d`. Colors you save go to Recent, and the middle shade of their row to Your colors (stored in `~/.config/easier-ssh-tunnel/colors.json`)

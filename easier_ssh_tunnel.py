@@ -2884,7 +2884,7 @@ class TunnelDialog(Gtk.Dialog):
             self.type_combo.set_sensitive(False)
             note = Gtk.Label(xalign=0, wrap=True, max_width_chars=50)
             note.set_markup('<span size="small">Only the name and color change here: the connection '
-                            'is the one the ssh process outside the app opened. Add to list saves it as '
+                            'is the one the ssh process outside the app opened. Add saves it as '
                             'a tunnel you can edit fully.</span>')
             note.get_style_context().add_class("dim-label")
             box.pack_start(note, False, False, 8)
@@ -3524,7 +3524,7 @@ class EasySSHTunnelApp(Gtk.Window):
         toolbar.set_show_arrow(False)
 
         buttons = [
-            ("Add", "list-add-symbolic", "toolbar-button-neutral", self.on_add_tunnel, None),
+            ("New", "list-add-symbolic", "toolbar-button-neutral", self.on_add_tunnel, None),
             ("Edit", "document-edit-symbolic", "toolbar-button-neutral", self.on_edit_tunnel, None),
             ("Duplicate", "edit-copy-symbolic", "toolbar-button-neutral", self.on_duplicate_tunnel,
              "Copy the selected tunnel into a new one"),
@@ -3534,7 +3534,7 @@ class EasySSHTunnelApp(Gtk.Window):
              "Mark it as seen: it no longer counts in the tray badge while this ssh process runs"),
             ("Edit look", "applications-graphics-symbolic", "toolbar-button-neutral", self.on_edit_look,
              "Change the name and color; the connection itself stays as the ssh process opened it"),
-            ("Add to list", "list-add-symbolic", "toolbar-button-neutral", self.on_keep_external,
+            ("Add", "list-add-symbolic", "toolbar-button-neutral", self.on_keep_external,
              "Save this tunnel, opened outside the app, as a permanent entry"),
             ("Close and remove", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
              "Close this tunnel and take it out of the list"),
@@ -4035,6 +4035,12 @@ class EasySSHTunnelApp(Gtk.Window):
                 item.set_visible(True)  # a hidden widget measures 0
                 widths[name] = item.get_preferred_width()[1]
                 item.set_visible(shown)
+            # "_add_to_list": the Add button as if it still said "Add to list" (sets Edit's width)
+            widths['_add_to_list'] = widths['Add']
+            label = self._find_label(self.toolbar_buttons['Add'])
+            if not icons and label is not None:
+                widths['_add_to_list'] += label.create_pango_layout("Add to list").get_pixel_size()[0] \
+                    - label.create_pango_layout(label.get_text()).get_pixel_size()[0]
             naturals['icons' if icons else 'labels'] = widths
         self._toolbar_style(self._toolbar_icons)
         self._toolbar_separator_items = [item for item in self.toolbar.get_children()
@@ -4045,6 +4051,17 @@ class EasySSHTunnelApp(Gtk.Window):
         self._toolbar_naturals = None
         if self._toolbar_space is not None:
             GLib.idle_add(lambda: self._layout_toolbar() or False)
+
+    @classmethod
+    def _find_label(cls, widget):
+        if isinstance(widget, Gtk.Label):
+            return widget
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                found = cls._find_label(child)
+                if found is not None:
+                    return found
+        return None
 
     def _on_toolbar_space(self, scroll, allocation):
         if allocation.width != self._toolbar_space:
@@ -4183,10 +4200,11 @@ class EasySSHTunnelApp(Gtk.Window):
 
     # Full size: (buttons as wide as each other, the buttons whose widest sets that width). Edit,
     # Duplicate and Remove keep their width of 863011e, and the outside tunnel button in their
-    # place gets the same: Edit look as Edit, Add to list as Duplicate, Close and remove as Remove.
+    # place gets the same: Edit look as Edit, Add as Duplicate, Close and remove as Remove. Edit's
+    # width was set by the text "Add to list" (the Add button's earlier name); it still is.
     # Acknowledge (too long for Edit's width) has its own.
-    FULL_WIDTH_GROUPS = ((("Edit", "Edit look"), ("Edit", "Add to list")),
-                         (("Duplicate", "Add to list"), ("Duplicate", "Acknowledge", "Edit look")),
+    FULL_WIDTH_GROUPS = ((("Edit", "Edit look"), ("Edit", "_add_to_list")),
+                         (("Duplicate", "Add"), ("Duplicate", "Acknowledge", "Edit look")),
                          (("Remove", "Close and remove"), ("Remove", "Close and remove")))
 
     def _toolbar_sizes(self, icons):
@@ -4787,7 +4805,7 @@ class EasySSHTunnelApp(Gtk.Window):
     # Toolbar buttons that act on the selected tunnel
     SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
     # (saved tunnel button, the outside tunnel buttons that can take its place)
-    SWAPPED_BUTTONS = (("Edit", ("Acknowledge", "Edit look")), ("Duplicate", ("Add to list",)),
+    SWAPPED_BUTTONS = (("Edit", ("Acknowledge", "Edit look")), ("Duplicate", ("Add",)),
                        ("Remove", ("Close and remove",)))
 
     def on_selection_changed(self, selection=None):
@@ -4797,7 +4815,7 @@ class EasySSHTunnelApp(Gtk.Window):
             self.toolbar_buttons[name].set_sensitive(selected is not None)
         # an outside tunnel: Acknowledge while it is new, then Edit look in that place
         new = external and self._new_external_key(selected) is not None
-        shown = {"Add to list", "Close and remove", "Acknowledge" if new else "Edit look"} if external else set()
+        shown = {"Add", "Close and remove", "Acknowledge" if new else "Edit look"} if external else set()
         changed = False
         for saved, outsides in self.SWAPPED_BUTTONS:
             for name, visible in ((saved, not external),) + tuple((n, n in shown) for n in outsides):
