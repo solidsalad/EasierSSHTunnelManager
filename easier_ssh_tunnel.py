@@ -3167,10 +3167,17 @@ class SettingsDialog(Gtk.Dialog):
         super().__init__(title="Settings", transient_for=app, modal=True, use_header_bar=True)
         self.app = app
         self.set_default_size(620, -1)
+        self.set_resizable(True)
         self.get_style_context().add_class("settings-dialog")
-        content = self.get_content_area()
+        # Scrollable: as tall as the settings, at most 85% of the screen; resizable
+        scrolled = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                      vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_propagate_natural_height(True)
+        scrolled.set_max_content_height(self._max_height(app))
+        self.get_content_area().pack_start(scrolled, True, True, 0)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         content.set_border_width(18)
-        content.set_spacing(6)
+        scrolled.add(content)
         tracking_on = app.tunnel_manager.sites is not None
 
         # Import & export
@@ -3254,6 +3261,16 @@ class SettingsDialog(Gtk.Dialog):
 
         self._update_sensitivity()
         self.show_all()
+
+    @staticmethod
+    def _max_height(app):
+        """85% of the work area of the monitor the app is on, minus the header bar"""
+        display = Gdk.Display.get_default()
+        window = app.get_window() if app is not None else None
+        monitor = (display.get_monitor_at_window(window) if window is not None else None) \
+            or display.get_primary_monitor() or display.get_monitor(0)
+        height = monitor.get_workarea().height if monitor is not None else 800
+        return max(300, int(height * 0.85) - 60)
 
     @staticmethod
     def _heading(text):
