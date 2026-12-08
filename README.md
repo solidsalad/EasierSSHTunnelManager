@@ -294,8 +294,8 @@ Until you acknowledge it, such a tunnel counts in the tray badge and its message
 | Button | Effect |
 |---|---|
 | **Add to list** | Saves it as a permanent tunnel entry (also acknowledges it); a running tunnel keeps running |
-| **Acknowledge** (orange) | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
 | **Close and remove** (red) | Stops it (asks first when an ssh process outside the app holds it) and takes it out of the list |
+| **Acknowledge** (orange) | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
 
 The tray menu shows **Acknowledge external** while at least one of them is new; it acknowledges all of them.
 

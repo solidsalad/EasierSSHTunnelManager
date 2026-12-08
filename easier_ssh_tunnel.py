@@ -3041,10 +3041,10 @@ class EasySSHTunnelApp(Gtk.Window):
             # shown in place of Edit, Duplicate and Remove while an outside tunnel is selected
             ("Add to list", "list-add-symbolic", "toolbar-button-neutral", self.on_keep_external,
              "Save this tunnel, opened outside the app, as a permanent entry"),
-            ("Acknowledge", "object-select-symbolic", "toolbar-button-warning", self.on_acknowledge_external,
-             "Mark it as seen: it no longer counts in the tray badge while this ssh process runs"),
             ("Close and remove", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
              "Close this tunnel and take it out of the list"),
+            ("Acknowledge", "object-select-symbolic", "toolbar-button-warning", self.on_acknowledge_external,
+             "Mark it as seen: it no longer counts in the tray badge while this ssh process runs"),
             None,
             ("Start all", "media-skip-forward-symbolic", "toolbar-button-success", self.on_start_all,
              "Start every tunnel that is not open yet"),
@@ -3886,7 +3886,7 @@ class EasySSHTunnelApp(Gtk.Window):
     # Toolbar buttons that act on the selected tunnel
     SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
     # (saved tunnel button, outside tunnel button in its place)
-    SWAPPED_BUTTONS = (("Edit", "Add to list"), ("Duplicate", "Acknowledge"), ("Remove", "Close and remove"))
+    SWAPPED_BUTTONS = (("Edit", "Add to list"), ("Duplicate", "Close and remove"), ("Remove", "Acknowledge"))
 
     def on_selection_changed(self, selection=None):
         selected = self._selected_config()
