@@ -3536,7 +3536,7 @@ class EasySSHTunnelApp(Gtk.Window):
              "Change the name and color; the connection itself stays as the ssh process opened it"),
             ("Add", "list-add-symbolic", "toolbar-button-neutral", self.on_keep_external,
              "Save this tunnel, opened outside the app, as a permanent entry"),
-            ("Close and remove", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
+            ("Close & remove", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
              "Close this tunnel and take it out of the list"),
             None,
             ("Start all", "media-skip-forward-symbolic", "toolbar-button-success", self.on_start_all,
@@ -4022,6 +4022,8 @@ class EasySSHTunnelApp(Gtk.Window):
     def _measure_toolbar(self):
         """Natural width of every button, with its label and as icon only, without extra room"""
         self.toolbar.set_style(Gtk.ToolbarStyle.BOTH_HORIZ)
+        for name, (long_text, _short) in self.LABEL_FORMS.items():
+            self.toolbar_buttons[name].set_label(long_text)  # it may show the short text now
         naturals = {'labels': {}, 'icons': {}}
         for name, item in self.toolbar_buttons.items():
             shown, important = item.get_visible(), item.get_is_important()
@@ -4037,14 +4039,20 @@ class EasySSHTunnelApp(Gtk.Window):
                 naturals['icons' if icons else 'labels'][name] = item.get_preferred_width()[1]
             item.set_is_important(important)
             item.set_visible(shown)
-        # "_add_to_list": the Add button as if it still said "Add to list" (sets Edit's width)
-        naturals['labels']['_add_to_list'] = naturals['labels']['Add']
-        naturals['icons']['_add_to_list'] = naturals['icons']['Add']
-        self.toolbar_buttons['Add'].set_is_important(True)
-        label = self._find_label(self.toolbar_buttons['Add'])
-        if label is not None:
-            naturals['labels']['_add_to_list'] += label.create_pango_layout("Add to list").get_pixel_size()[0] \
-                - label.create_pango_layout(label.get_text()).get_pixel_size()[0]
+        # Close & remove as if it still had its earlier name, which sets Remove's width; and the
+        # short texts of LABEL_FORMS, for when the long one does not fit
+        refs = [('_close_and_remove', 'Close & remove', "Close and remove")]
+        refs += [(f'{name}|short', name, short) for name, (_long, short) in self.LABEL_FORMS.items()]
+        for ref, name, text in refs:
+            naturals['labels'][ref] = naturals['labels'][name]
+            naturals['icons'][ref] = naturals['icons'][name]
+            important = self.toolbar_buttons[name].get_is_important()
+            self.toolbar_buttons[name].set_is_important(True)
+            label = self._find_label(self.toolbar_buttons[name])
+            if label is not None:
+                naturals['labels'][ref] += label.create_pango_layout(text).get_pixel_size()[0] \
+                    - label.create_pango_layout(label.get_text()).get_pixel_size()[0]
+            self.toolbar_buttons[name].set_is_important(important)
         self._set_icon_buttons(getattr(self, '_toolbar_icon_set', set()))
         self._toolbar_separator_items = [item for item in self.toolbar.get_children()
                                          if isinstance(item, Gtk.SeparatorToolItem)]
@@ -4071,6 +4079,33 @@ class EasySSHTunnelApp(Gtk.Window):
             self._toolbar_space = allocation.width
             # not while GTK is still allocating sizes
             GLib.idle_add(lambda: self._layout_toolbar() or False)
+
+    @staticmethod
+    def _even_cut(parts, excess):
+        """Smallest whole number of pixels c so that taking min(room, c * weight) from every
+        part {key: (room, weight)} takes at least excess"""
+        if excess <= 0:
+            return 0
+        low, high = 0, max((room for room, _w in parts.values()), default=0)
+        while low < high:
+            mid = (low + high) // 2
+            if sum(min(room, mid * weight) for room, weight in parts.values()) >= excess:
+                high = mid
+            else:
+                low = mid + 1
+        return low
+
+    @property
+    def _swapping(self):
+        return {m for saved, outsides in self.SWAPPED_BUTTONS for m in (saved,) + outsides}
+
+    # Buttons with a long and a short text: the short one when the long one does not fit
+    LABEL_FORMS = {"Add": ("Add to list", "Add"), "Acknowledge": ("Acknowledge", "Ack")}
+
+    # The buttons in the swapping places, per selection: saved tunnel, new outside tunnel,
+    # acknowledged outside tunnel
+    BUTTON_SETS = (("Edit", "Duplicate", "Remove"), ("Acknowledge", "Add", "Close & remove"),
+                   ("Edit look", "Add", "Close & remove"))
 
     # Buttons that turn into icons only, step by step, when even the smallest labels do not
     # fit: New first, then Settings, then all of them
@@ -4103,16 +4138,15 @@ class EasySSHTunnelApp(Gtk.Window):
                 return
         width = self._toolbar_space
 
-        # The smallest toolbar for a set of icon-only buttons, for the widest button that can be
-        # in each place (Edit, Acknowledge or Edit look; ...), so a saved and an outside tunnel
-        # selected switch at the same width
+        # The smallest toolbar for a set of icon-only buttons, with whichever button set is the
+        # widest (saved tunnel, new outside tunnel, acknowledged outside tunnel), so the toolbar
+        # switches at the same width whichever is selected
+        fixed = [n for n in visible if n not in {m for saved, outsides in self.SWAPPED_BUTTONS
+                                                     for m in (saved,) + outsides}]
         def smallest(icon_only):
             sizes = self._toolbar_sizes(icon_only)
-            slot = {}
-            for saved, outsides in self.SWAPPED_BUTTONS:
-                for n in (saved,) + outsides:
-                    slot[n] = max(sizes[m][0] for m in (saved,) + outsides)
-            return sum(slot.get(n, sizes[n][0]) for n in visible) + gaps * self.BUTTON_GAP[0] \
+            widest_set = max(sum(sizes[n][0] for n in button_set) for button_set in self.BUTTON_SETS)
+            return sum(sizes[n][0] for n in fixed) + widest_set + gaps * self.BUTTON_GAP[0] \
                 + seps * self.GROUP_GAP[0]
         everything = set(self.toolbar_buttons)
         steps = [set()] + [set(step) if step else everything for step in self.ICON_STEPS]
@@ -4126,36 +4160,51 @@ class EasySSHTunnelApp(Gtk.Window):
                 icon_only = step
                 break
         sizes = self._toolbar_sizes(icon_only)
+        # The three swapping buttons count as one block, as wide as Edit, Duplicate and Remove at
+        # full size, whichever buttons are showing: so the buttons after it line up either way
+        block = [n for n in visible if n in self._swapping]
+        others = [n for n in visible if n not in self._swapping]
+        block_full = sum(sizes[n][1] for n in self.BUTTON_SETS[0])
+        block_min = max(sum(sizes[n][0] for n in button_set) for button_set in self.BUTTON_SETS)
 
         gap_room = gaps * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]) + seps * (self.GROUP_GAP[1] - self.GROUP_GAP[0])
-        excess = sum(sizes[n][1] for n in visible) + gaps * self.BUTTON_GAP[1] + seps * self.GROUP_GAP[1] - width
+        excess = sum(sizes[n][1] for n in others) + (block_full if block else 0) \
+            + gaps * self.BUTTON_GAP[1] + seps * self.GROUP_GAP[1] - width
         # 1. the gaps between buttons and between groups shrink together, linearly
         share = min(1.0, max(0.0, excess / gap_room)) if gap_room else 1.0
         gap = self.BUTTON_GAP[1] - math.ceil(share * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]))
         group_gap = self.GROUP_GAP[1] - math.ceil(share * (self.GROUP_GAP[1] - self.GROUP_GAP[0]))
         excess -= gaps * (self.BUTTON_GAP[1] - gap) + seps * (self.GROUP_GAP[1] - group_gap)
         # 2. then every button gives up the same number of pixels, but none below its own
-        # smallest; so buttons with more spare room keep shrinking after the others reached theirs
-        spare = {n: sizes[n][1] - sizes[n][0] for n in visible}
-        cut = 0
-        if excess > 0:
-            left, ranges = excess, sorted(spare.values())
-            for index, room in enumerate(ranges):
-                share = len(ranges) - index  # buttons that still have room
-                if (room - cut) * share >= left:
-                    cut += -(-left // share)  # round up
-                    break
-                left -= (room - cut) * share
-                cut = room
+        # smallest; so buttons with more spare room keep shrinking after the others reached theirs.
+        # The block counts as three buttons.
+        parts = {n: (sizes[n][1] - sizes[n][0], 1) for n in others}
+        if block:
+            parts['_block'] = (max(0, block_full - block_min), len(block))
+        cut = self._even_cut(parts, excess)
+        button_width = {n: sizes[n][1] - min(parts[n][0], cut) for n in others}
+        if block:
+            block_width = block_full - min(parts['_block'][0], cut * len(block))
+            # inside the block each button gives up the same, from its own full size
+            inner = {n: (sizes[n][1] - sizes[n][0], 1) for n in block}
+            inner_cut = self._even_cut(inner, sum(sizes[n][1] for n in block) - block_width)
+            for n in block:
+                button_width[n] = sizes[n][1] - min(inner[n][0], inner_cut)
+            # whole pixels: what the round-up took too much goes back, to buttons below full size
+            short = block_width - sum(button_width[n] for n in block)
+            while short > 0:
+                grow = [n for n in block if button_width[n] < sizes[n][1]] or block
+                for n in grow[:short]:
+                    button_width[n] += 1
+                short -= len(grow[:short])
         # Whole pixels: the rounding leaves a few over; they go back (to buttons with room, then
         # gaps), so the toolbar's right edge lines up with the list's
-        button_width = {n: sizes[n][1] - min(spare[n], cut) for n in visible}
         # no gap after the last button, as before
         button_gap = {n: (gap if n != visible[-1] else 0) for n in visible}
         group_gaps = [group_gap] * seps
         over = width - sum(button_width.values()) - sum(button_gap.values()) - sum(group_gaps)
         if over > 0 and (cut or gap < self.BUTTON_GAP[1] or group_gap < self.GROUP_GAP[1]):
-            room = [('b', n) for n in sorted(visible, key=lambda n: -(sizes[n][1] - button_width[n]))
+            room = [('b', n) for n in sorted(others, key=lambda n: -(sizes[n][1] - button_width[n]))
                     if button_width[n] < sizes[n][1]]
             room += [('g', n) for n in visible[:-1] if button_gap[n] < self.BUTTON_GAP[1]]
             room += [('s', i) for i in range(seps) if group_gaps[i] < self.GROUP_GAP[1]]
@@ -4195,11 +4244,20 @@ class EasySSHTunnelApp(Gtk.Window):
             # TOOLBAR_EXTRA at the same rate; beyond that (Edit, Duplicate, Remove at full size)
             # the label is centered between the icon and the right edge, as at 863011e.
             # Icon-only buttons stay centered.
+            natural = self._toolbar_naturals['labels'][name]
+            if name in self.LABEL_FORMS:
+                # the short text when the long one does not fit
+                long_text, short_text = self.LABEL_FORMS[name]
+                short = name in visible and button_width[name] < natural + sum(self.TOOLBAR_MIN_EXTRA)
+                if short:
+                    natural = self._toolbar_naturals['labels'][f'{name}|short']
+                if item.get_label() != (short_text if short else long_text):
+                    item.set_label(short_text if short else long_text)
             content = item.get_child().get_child()
             if content is not None:
                 left = right = 0
                 if name not in icon_only and name in visible:
-                    room = button_width[name] - self._toolbar_naturals['labels'][name]
+                    room = button_width[name] - natural
                     low, high = sum(self.TOOLBAR_MIN_EXTRA), sum(self.TOOLBAR_EXTRA)
                     t = max(0.0, min(1.0, (room - low) / (high - low)))
                     left = self.TOOLBAR_MIN_EXTRA[0] + round(t * (self.TOOLBAR_EXTRA[0] - self.TOOLBAR_MIN_EXTRA[0]))
@@ -4226,12 +4284,13 @@ class EasySSHTunnelApp(Gtk.Window):
 
     # Full size: (buttons as wide as each other, the buttons whose widest sets that width). Edit,
     # Duplicate and Remove keep their width of 863011e, and the outside tunnel button in their
-    # place gets the same: Edit look as Edit, Add as Duplicate, Close and remove as Remove. Edit's
-    # width was set by the text "Add to list" (the Add button's earlier name); it still is.
+    # place gets the same: Edit look as Edit, Add as Duplicate, Close & remove as Remove.
+    # Edit's and Remove's widths were set by the texts "Add to list" and "Close and remove"
+    # (earlier names of Add and Close & remove); they still are.
     # Acknowledge (too long for Edit's width) has its own.
-    FULL_WIDTH_GROUPS = ((("Edit", "Edit look"), ("Edit", "_add_to_list")),
+    FULL_WIDTH_GROUPS = ((("Edit", "Edit look"), ("Edit", "Add")),
                          (("Duplicate", "Add"), ("Duplicate", "Acknowledge", "Edit look")),
-                         (("Remove", "Close and remove"), ("Remove", "Close and remove")))
+                         (("Remove", "Close & remove"), ("Remove", "_close_and_remove")))
 
     def _toolbar_sizes(self, icon_only):
         """{button: (smallest, full size)}, with the buttons in icon_only as icons only: smallest
@@ -4252,7 +4311,11 @@ class EasySSHTunnelApp(Gtk.Window):
                 if n not in icon_only:
                     # never below what the button needs at its smallest
                     full[n] = max(width, naturals[n] + sum(self.TOOLBAR_MIN_EXTRA))
-        return {n: (naturals[n] + sum(self.TOOLBAR_MIN_EXTRA), full[n]) for n in naturals}
+        smallest = {n: naturals[n] + sum(self.TOOLBAR_MIN_EXTRA) for n in naturals}
+        for name in self.LABEL_FORMS:
+            if name not in icon_only:
+                smallest[name] = labels[f'{name}|short'] + sum(self.TOOLBAR_MIN_EXTRA)  # short text
+        return {n: (smallest[n], full[n]) for n in naturals}
 
     def _fit_to_screen(self):
         """Open as wide as the toolbar and 420 px tall, but never larger than the screen"""
@@ -4840,7 +4903,7 @@ class EasySSHTunnelApp(Gtk.Window):
     SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
     # (saved tunnel button, the outside tunnel buttons that can take its place)
     SWAPPED_BUTTONS = (("Edit", ("Acknowledge", "Edit look")), ("Duplicate", ("Add",)),
-                       ("Remove", ("Close and remove",)))
+                       ("Remove", ("Close & remove",)))
 
     def on_selection_changed(self, selection=None):
         selected = self._selected_config()
@@ -4849,7 +4912,7 @@ class EasySSHTunnelApp(Gtk.Window):
             self.toolbar_buttons[name].set_sensitive(selected is not None)
         # an outside tunnel: Acknowledge while it is new, then Edit look in that place
         new = external and self._new_external_key(selected) is not None
-        shown = {"Add", "Close and remove", "Acknowledge" if new else "Edit look"} if external else set()
+        shown = {"Add", "Close & remove", "Acknowledge" if new else "Edit look"} if external else set()
         changed = False
         for saved, outsides in self.SWAPPED_BUTTONS:
             for name, visible in ((saved, not external),) + tuple((n, n in shown) for n in outsides):
@@ -6154,7 +6217,7 @@ class SSHTunnelIndicator:
         # saved tunnels, then the ones opened outside the app while they are open
         tunnels = self.tunnels_config + getattr(self.window, 'external_configs', [])
         # A new outside tunnel (nobody acknowledged it) gets a submenu instead of the on/off click:
-        # Acknowledge, and Close and remove for a session tunnel. Acknowledged, it toggles again.
+        # Acknowledge, and Close & remove for a session tunnel. Acknowledged, it toggles again.
         self.menu_new_ids = self._new_ids()
         if tunnels:
             for config in tunnels:
@@ -6167,7 +6230,7 @@ class SSHTunnelIndicator:
                     actions = Gtk.Menu()
                     entries = [("\u2713  Acknowledge", mark_pixbuf('check', COLOR_ORANGE), self.acknowledge_tunnel)]
                     if config.get('external'):
-                        entries.append(("\u2715  Close and remove", mark_pixbuf('cross', COLOR_RED),
+                        entries.append(("\u2715  Close & remove", mark_pixbuf('cross', COLOR_RED),
                                         self.close_and_remove))
                     for label, pixbuf, handler in entries:
                         entry = Gtk.ImageMenuItem(label=label)

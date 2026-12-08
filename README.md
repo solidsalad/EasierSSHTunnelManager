@@ -93,7 +93,7 @@
   - Start all or stop all tunnels at once
   - View tunnel status in real-time, with the last ssh error (for example a port that is already in use) in the Messages column
   - Open an interactive ssh session to a tunnel's host in the default terminal
-  - Tunnels opened outside the app (a plain `ssh -D/-L` in a terminal, or a forward on a shared ControlMaster connection) appear in the list as External while they are open; select one to **Add** it (a permanent entry), **Acknowledge** it (clears it from the tray badge) or **Close and remove** it. They stay listed until logout, and their switch can start them from the app
+  - Tunnels opened outside the app (a plain `ssh -D/-L` in a terminal, or a forward on a shared ControlMaster connection) appear in the list as External while they are open; select one to **Add** it (a permanent entry), **Acknowledge** it (clears it from the tray badge) or **Close & remove** it. They stay listed until logout, and their switch can start them from the app
   - Duplicate a tunnel with the next free port and a neighbouring shade of its color
   - Export SOCKS tunnels to ZeroOmega, optionally with auto switch rules learned per tunnel
   - Persistent configuration storage
@@ -293,16 +293,16 @@ Until you acknowledge it, such a tunnel counts in the tray badge and its message
 
 | Button | Effect |
 |---|---|
-| **Acknowledge** (orange) | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
+| **Acknowledge** (orange; **Ack** when space is short) | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
 | **Edit look** (in Acknowledge's place once acknowledged) | Changes its name and color; the connection settings are shown but stay as the ssh process opened them |
 | **Add** | Saves it as a permanent tunnel entry (also acknowledges it); a running tunnel keeps running |
-| **Close and remove** (red) | Stops it (asks first when an ssh process outside the app holds it) and takes it out of the list |
+| **Close & remove** (red) | Stops it (asks first when an ssh process outside the app holds it) and takes it out of the list |
 
 ### Tunnel Info
 
 The round **i** at the end of each row (dark, lighter on the selected or hovered row) shows the tunnel's usage. Hovering it gives a summary as a tooltip (open for, routing now, traffic); clicking it opens a panel next to it with more: when its ssh process started and whether the app or something else started it, which programs have a connection open through it now, the bytes sent and received on its ssh connection since it opened and in the last 10 minutes (sampled every 30 seconds; shorter when the app has not watched it that long; encryption included; for a forward on a shared ControlMaster connection that is the whole connection), and its connection settings. The panel refreshes every 2 seconds.
 
-In the tray menu, a new one has a submenu instead of the on/off click: **✓ Acknowledge** and **✕ Close and remove** (a saved tunnel held by an outside ssh only gets ✓). Once acknowledged, its row switches it on and off like any other.
+In the tray menu, a new one has a submenu instead of the on/off click: **✓ Acknowledge** and **✕ Close & remove** (a saved tunnel held by an outside ssh only gets ✓). Once acknowledged, its row switches it on and off like any other.
 
 Each one gets a random color (not too dark or light, away from the colors in use), which **Add** keeps.
 
