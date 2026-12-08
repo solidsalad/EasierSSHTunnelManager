@@ -4071,12 +4071,12 @@ class EasySSHTunnelApp(Gtk.Window):
             if self.get_size()[0] < min(full, limit):
                 self.resize(min(full, limit), self.get_size()[1])
                 return
-        width = self._toolbar_space - 2  # a little slack for rounding
+        width = self._toolbar_space
         gaps, seps = max(0, len(visible) - 1), len(self._toolbar_separator_items)
         # The window gets no narrower than the smallest icon-only toolbar
         icon_sizes = self._toolbar_sizes(True)
         narrowest = sum(icon_sizes[n][0] for n in visible) + gaps * self.BUTTON_GAP[0] \
-            + seps * self.GROUP_GAP[0] + 2
+            + seps * self.GROUP_GAP[0]
         if self.toolbar_scroll.get_size_request()[0] != narrowest:
             self.toolbar_scroll.set_size_request(narrowest, -1)
         gap_room = gaps * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]) + seps * (self.GROUP_GAP[1] - self.GROUP_GAP[0])
@@ -4104,15 +4104,46 @@ class EasySSHTunnelApp(Gtk.Window):
                     break
                 left -= (room - cut) * share
                 cut = room
+        # Whole pixels: the rounding leaves a few over; they go back (to buttons with room, then
+        # gaps), so the toolbar's right edge lines up with the list's
+        button_width = {n: sizes[n][1] - min(spare[n], cut) for n in visible}
+        # no gap after the last button, as before
+        button_gap = {n: (gap if n != visible[-1] else 0) for n in visible}
+        group_gaps = [group_gap] * seps
+        over = width - sum(button_width.values()) - sum(button_gap.values()) - sum(group_gaps)
+        if over > 0 and (cut or gap < self.BUTTON_GAP[1] or group_gap < self.GROUP_GAP[1]):
+            room = [('b', n) for n in sorted(visible, key=lambda n: -(sizes[n][1] - button_width[n]))
+                    if button_width[n] < sizes[n][1]]
+            room += [('g', n) for n in visible[:-1] if button_gap[n] < self.BUTTON_GAP[1]]
+            room += [('s', i) for i in range(seps) if group_gaps[i] < self.GROUP_GAP[1]]
+            while over > 0 and room:
+                for kind, key in list(room):
+                    if over == 0:
+                        break
+                    if kind == 'b':
+                        button_width[key] += 1
+                        full = button_width[key] >= sizes[key][1]
+                    elif kind == 'g':
+                        button_gap[key] += 1
+                        full = button_gap[key] >= self.BUTTON_GAP[1]
+                    else:
+                        group_gaps[key] += 1
+                        full = group_gaps[key] >= self.GROUP_GAP[1]
+                    over -= 1
+                    if full:
+                        room.remove((kind, key))
+        if over > 0 and group_gaps:
+            # every button at its largest: the rest goes before the last group (Settings), so the
+            # right edges still line up
+            group_gaps[-1] += over
         if icons != self._toolbar_icons:
             self._set_toolbar_icons(icons)
-        for item in self._toolbar_separator_items:
-            if item.get_size_request()[0] != group_gap:
-                item.set_size_request(group_gap, -1)
+        for item, size in zip(self._toolbar_separator_items, group_gaps):
+            if item.get_size_request()[0] != size:
+                item.set_size_request(size, -1)
         for name, item in self.toolbar_buttons.items():
-            last = visible and name == visible[-1]  # no gap after the last button, as before
-            margin = gap if name in visible and not last else 0
-            want = sizes[name][1] - min(spare[name], cut) + margin if name in visible else -1
+            margin = button_gap.get(name, 0)
+            want = button_width[name] + margin if name in visible else -1
             if item.get_child().get_margin_end() != margin:
                 item.get_child().set_margin_end(margin)
             if item.get_size_request()[0] != want:
@@ -4125,7 +4156,7 @@ class EasySSHTunnelApp(Gtk.Window):
             if content is not None:
                 left = right = 0
                 if not icons and name in visible:
-                    room = sizes[name][1] - min(spare[name], cut) - self._toolbar_naturals['labels'][name]
+                    room = button_width[name] - self._toolbar_naturals['labels'][name]
                     low, high = sum(self.TOOLBAR_MIN_EXTRA), sum(self.TOOLBAR_EXTRA)
                     t = max(0.0, min(1.0, (room - low) / (high - low)))
                     left = self.TOOLBAR_MIN_EXTRA[0] + round(t * (self.TOOLBAR_EXTRA[0] - self.TOOLBAR_MIN_EXTRA[0]))
@@ -4138,7 +4169,7 @@ class EasySSHTunnelApp(Gtk.Window):
         # Wider than computed: the measured widths are stale (font or scale changed without a
         # signal); measure once more on the next layout
         planned = sum(item.get_size_request()[0] for item in self.toolbar_buttons.values() if item.get_visible()) \
-            + seps * group_gap
+            + sum(group_gaps)
         if self.toolbar.get_preferred_width()[1] > planned + 4 and not getattr(self, '_toolbar_rechecked', False):
             self._toolbar_rechecked = True
             self._remeasure_toolbar()
