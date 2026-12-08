@@ -289,13 +289,18 @@ To know which sites you open without a tunnel, the app reads the local history o
 
 Every 5 seconds the app looks for local ports held by `ssh` processes it did not start. A tunnel in the list whose port is held this way shows as **External**. One on a port that no saved tunnel uses is added to the list and the tray menu, and stays there until you log out or restart the PC (it is kept in `$XDG_RUNTIME_DIR`, so restarting the app keeps it). Once its ssh process has stopped, its switch starts the same tunnel from the app. Its ON switch is orange, like every tunnel held by an ssh process outside the app.
 
-Until you acknowledge it, such a tunnel counts in the tray badge and its message starts with **New**. While one is selected, three buttons take the place of Edit, Remove and Duplicate:
+Until you acknowledge it, such a tunnel counts in the tray badge and its message starts with **New**. While one is selected, three buttons take the place of Edit, Duplicate and Remove:
 
 | Button | Effect |
 |---|---|
 | **Add to list** | Saves it as a permanent tunnel entry (also acknowledges it); a running tunnel keeps running |
-| **Close and remove** (red) | Stops it (asks first when an ssh process outside the app holds it) and takes it out of the list |
 | **Acknowledge** (orange) | Takes it out of the tray badge while that ssh process runs; a new ssh process on the port counts again |
+| **Edit look** (in Acknowledge's place once acknowledged) | Changes its name and color; the connection settings are shown but stay as the ssh process opened them |
+| **Close and remove** (red) | Stops it (asks first when an ssh process outside the app holds it) and takes it out of the list |
+
+### Tunnel Info
+
+The round **i** at the end of the selected or hovered row opens the tunnel's info: how long its ssh process has been open (and whether the app or something else started it), which programs have a connection open through it now, the bytes sent and received on its ssh connection since it opened (encryption included; for a forward on a shared ControlMaster connection that is the whole connection), and its connection settings. It refreshes every 2 seconds.
 
 In the tray menu, a new one has a submenu instead of the on/off click: **✓ Acknowledge** and **✕ Close and remove** (a saved tunnel held by an outside ssh only gets ✓). Once acknowledged, its row switches it on and off like any other.
 

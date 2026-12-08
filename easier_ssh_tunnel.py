@@ -1850,6 +1850,98 @@ def mark_pixbuf(mark, hex_color, size=16):
     return Gdk.pixbuf_get_from_surface(surface, 0, 0, size, size)
 
 
+def info_icon_pixbuf(bright=False, size=20):
+    """Muted round "i" for the info column; brighter under the pointer"""
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    ctx = cairo.Context(surface)
+    ctx.set_source_rgba(1, 1, 1, 0.20 if bright else 0.10)
+    ctx.arc(size / 2, size / 2, size / 2 - 0.5, 0, 6.2832)
+    ctx.fill()
+    ctx.set_source_rgba(1, 1, 1, 0.90 if bright else 0.45)
+    ctx.arc(size / 2, size * 0.29, size * 0.075, 0, 6.2832)
+    ctx.fill()
+    ctx.set_line_width(size * 0.13)
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.move_to(size / 2, size * 0.45)
+    ctx.line_to(size / 2, size * 0.73)
+    ctx.stroke()
+    return Gdk.pixbuf_get_from_surface(surface, 0, 0, size, size)
+
+
+def process_start(pid):
+    """Start time (epoch seconds) of a process, or None"""
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            ticks = int(f.read().rsplit(')', 1)[1].split()[19])
+        with open('/proc/stat') as f:
+            boot = next(int(line.split()[1]) for line in f if line.startswith('btime'))
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+    return boot + ticks / os.sysconf('SC_CLK_TCK')
+
+
+SS_USERS = re.compile(r'users:\(\("([^"]+)",pid=(\d+)')
+
+
+def tunnel_usage(pid, port):
+    """What runs through an ssh tunnel: {'started': epoch or None, 'clients': [(process, pid)],
+    'sent': bytes or None, 'received': bytes or None}. Clients are the connections open to the
+    local port now; the bytes are those of the ssh process's own connections (to the ssh server)
+    since they opened, so they include ssh's encryption overhead."""
+    usage = {'started': process_start(pid) if pid else None, 'clients': [], 'sent': None, 'received': None}
+    if port:
+        try:
+            out = subprocess.run(['ss', '-tnpH', 'state', 'established',
+                                  f'( dst 127.0.0.1:{port} or dst [::1]:{port} )'],
+                                 capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ''
+        for line in out.splitlines():
+            match = SS_USERS.search(line)
+            usage['clients'].append((match.group(1), int(match.group(2))) if match else ('another user', 0))
+    if not pid:
+        return usage
+    try:
+        out = subprocess.run(['ss', '-tinpH', 'state', 'established'],
+                             capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return usage
+    current = False
+    for line in out.splitlines():
+        if not line[:1].isspace():
+            cols = line.split()
+            # the ssh process's sockets, without the ones clients opened to the tunnel port
+            current = f'pid={pid},' in line and not (port and len(cols) > 2 and cols[2].endswith(f':{port}'))
+            continue
+        if current:
+            for key, name in (('sent', 'bytes_acked'), ('received', 'bytes_received')):
+                match = re.search(rf'\b{name}:(\d+)', line)
+                if match:
+                    usage[key] = (usage[key] or 0) + int(match.group(1))
+    return usage
+
+
+def human_bytes(count):
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if count < 1000 or unit == 'GB':
+            return f"{count:.0f} {unit}" if unit == 'B' else f"{count:.1f} {unit}"
+        count /= 1000
+
+
+def human_duration(seconds):
+    seconds = int(seconds)
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    if days:
+        return f"{days} d {hours} h"
+    if hours:
+        return f"{hours} h {minutes} min"
+    if minutes:
+        return f"{minutes} min {secs} s"
+    return f"{secs} s"
+
+
 def color_dot_pixbuf(hex_color, size=16):
     """Round color swatch for menus"""
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
@@ -2528,8 +2620,10 @@ class ColorPickerDialog(Gtk.Dialog):
 class TunnelDialog(Gtk.Dialog):
     """Dialog for adding/editing SSH tunnel configurations"""
 
-    def __init__(self, parent, tunnel_data=None, color_memory=None, tint_row_hint=None):
-        super().__init__(title="SSH Tunnel Configuration", parent=parent)
+    def __init__(self, parent, tunnel_data=None, color_memory=None, tint_row_hint=None, look_only=False):
+        # look_only: Edit look for a tunnel opened outside the app; only name and color change
+        self.look_only = look_only
+        super().__init__(title="Edit look" if look_only else "SSH Tunnel Configuration", parent=parent)
         self.add_buttons(
             Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
             Gtk.STOCK_OK, Gtk.ResponseType.OK
@@ -2645,6 +2739,20 @@ class TunnelDialog(Gtk.Dialog):
         if tunnel_data:
             self.load_data(tunnel_data)
 
+        if look_only:
+            for entry in (self.ssh_user_entry, self.ssh_host_entry, self.ssh_port_entry,
+                          self.local_port_entry, self.remote_host_entry, self.remote_port_entry):
+                entry.set_editable(False)
+                entry.set_can_focus(False)
+                entry.get_style_context().add_class("dim-label")
+            self.type_combo.set_sensitive(False)
+            note = Gtk.Label(xalign=0, wrap=True, max_width_chars=50)
+            note.set_markup('<span size="small">Only the name and color change here: the connection '
+                            'is the one the ssh process outside the app opened. Add to list saves it as '
+                            'a tunnel you can edit fully.</span>')
+            note.get_style_context().add_class("dim-label")
+            box.pack_start(note, False, False, 8)
+
         self.show_all()
         # After show_all, which would show the fields this tunnel type does not use again
         self.on_type_changed(self.type_combo)
@@ -2734,6 +2842,8 @@ class TunnelDialog(Gtk.Dialog):
     def missing_fields(self):
         """Labels of required fields that are empty"""
         data = self.get_data()
+        if self.look_only:
+            return [] if data['name'] else ["Tunnel Name"]
         missing = []
         if not data['name']:
             missing.append("Tunnel Name")
@@ -2813,6 +2923,142 @@ class TunnelDialog(Gtk.Dialog):
             data['forwards'] = self.tunnel_data['forwards']
 
         return data
+
+
+class TunnelInfoWindow(Gtk.Dialog):
+    """Usage of one tunnel: how long it is open, what routes through it now, traffic since it
+    opened, and its connection settings. Refreshes every 2 seconds while open."""
+
+    def __init__(self, app, config):
+        super().__init__(title="Tunnel info", transient_for=app, modal=False, use_header_bar=True)
+        self.app, self.config = app, config
+        self.set_default_size(560, -1)
+        self.get_style_context().add_class("settings-dialog")
+        content = self.get_content_area()
+        content.set_border_width(18)
+        content.set_spacing(6)
+
+        # Header: color dot, name, status, one line with the connection
+        header = Gtk.Box(spacing=12)
+        self.dot = Gtk.Image()
+        header.pack_start(self.dot, False, False, 0)
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.name_label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.where_label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.where_label.get_style_context().add_class("dim-label")
+        titles.pack_start(self.name_label, False, False, 0)
+        titles.pack_start(self.where_label, False, False, 0)
+        header.pack_start(titles, True, True, 0)
+        self.status_label = Gtk.Label(valign=Gtk.Align.CENTER)
+        header.pack_end(self.status_label, False, False, 0)
+        content.pack_start(header, False, False, 4)
+
+        content.pack_start(SettingsDialog._heading("Usage"), False, False, 12)
+        usage = SettingsDialog._group()
+        self.open_row = self._value_row(usage, "document-open-recent-symbolic", "Open for")
+        self.routing_row = self._value_row(usage, "network-transmit-receive-symbolic", "Routing now")
+        self.traffic_row = self._value_row(usage, "network-wired-symbolic", "Traffic since opening")
+        content.pack_start(usage, False, False, 0)
+
+        content.pack_start(SettingsDialog._heading("Connection"), False, False, 12)
+        connection = SettingsDialog._group()
+        self.connection_rows = [self._value_row(connection, icon, title) for icon, title in (
+            ("network-server-symbolic", "SSH server"), ("system-users-symbolic", "User"),
+            ("emblem-system-symbolic", "Type"), ("network-workgroup-symbolic", "Forward"))]
+        content.pack_start(connection, False, False, 0)
+
+        self.connect("response", lambda *_: self.destroy())
+        self.get_action_area().hide()
+        self.show_all()
+        # after show_all, which would show the empty subtitles again
+        self.refresh()
+        self.resize(560, 1)
+        self._timer = GLib.timeout_add_seconds(2, self.refresh)
+        self.connect("destroy", lambda *_: GLib.source_remove(self._timer))
+
+    @staticmethod
+    def _value_row(group, icon, title):
+        value = Gtk.Label(xalign=1, selectable=True, ellipsize=Pango.EllipsizeMode.END, max_width_chars=34)
+        row = SettingsDialog._row(icon, title, " ", value)
+        group.add(row)
+        return row
+
+    @staticmethod
+    def _set(row, value, subtitle=""):
+        if row.control.get_text() != value:
+            row.control.set_text(value)
+        SettingsDialog._small(row.subtitle, subtitle)
+        row.subtitle.set_visible(bool(subtitle))
+
+    def _pid(self):
+        """The ssh process of this tunnel: the app's own, else the one holding its port"""
+        manager = self.app.tunnel_manager
+        process = manager.tunnels.get(self.config.get('id'))
+        if process is not None and process.poll() is None:
+            return process.pid, True
+        owner = manager.port_owner(tunnel_port(self.config)) or {}
+        return (owner.get('pid') or None) if owner.get('proc') == 'ssh' else None, False
+
+    def refresh(self):
+        config, manager = self.config, self.app.tunnel_manager
+        status, status_color, _message = self.app._status(config)
+        port = tunnel_port(config)
+        user, host = config.get('ssh_user'), config.get('ssh_host', '')
+        self.dot.set_from_pixbuf(color_dot_pixbuf(config.get('color'), size=22))
+        self.name_label.set_markup(f'<span size="large" weight="bold">'
+                                   f'{GLib.markup_escape_text(config.get("name", ""))}</span>')
+        kind = {'dynamic': 'SOCKS proxy', 'local': 'Local forward', 'remote': 'Remote forward'}.get(
+            config.get('type'), config.get('type', ''))
+        self.where_label.set_text(f"{kind} on port {port} through {host}" if port else f"{kind} through {host}")
+        self.status_label.set_markup(f'<span weight="bold" foreground="{status_color}">'
+                                     f'{GLib.markup_escape_text(status)}</span>')
+        self.set_title(f"Tunnel info: {config.get('name', '')}")
+
+        pid, own = self._pid()
+        usage = tunnel_usage(pid, port) if pid else None
+        if not usage or not usage['started']:
+            self._set(self.open_row, "Not open")
+            self._set(self.routing_row, "Nothing")
+            self._set(self.traffic_row, "-")
+        else:
+            started = time.strftime('%d/%m/%Y %H:%M', time.localtime(usage['started']))
+            by = "started by this app" if own else "started outside the app"
+            self._set(self.open_row, human_duration(time.time() - usage['started']),
+                      f"since {started}, ssh pid {pid}, {by}")
+            clients = usage['clients']
+            if clients:
+                counts = {}
+                for name, _client_pid in clients:
+                    counts[name] = counts.get(name, 0) + 1
+                self._set(self.routing_row, f"{len(clients)} connection(s)",
+                          ", ".join(f"{name} ({n})" for name, n in sorted(counts.items(), key=lambda kv: -kv[1])))
+            elif port:
+                self._set(self.routing_row, "Nothing", "No program has a connection open through it")
+            else:
+                self._set(self.routing_row, "-", "Measured on local ports; this forward listens on the server")
+            if usage['sent'] is None:
+                self._set(self.traffic_row, "-", "No ssh connection found for this process")
+            else:
+                # a forward added to a ControlMaster connection shares its traffic with the others
+                shared = not own and any(e['control_path'] for e in manager.scanner.external_tunnels(
+                    manager.own_pids()) if e['port'] == port)
+                shared = " That connection is shared with other forwards (ControlMaster)." if shared else ""
+                self._set(self.traffic_row,
+                          f"\u2191 {human_bytes(usage['sent'])}   \u2193 {human_bytes(usage['received'])}",
+                          f"Sent and received on the ssh connection to {host}, encryption included." + shared)
+
+        rows = self.connection_rows
+        self._set(rows[0], f"{host}:{config.get('ssh_port') or '22'}")
+        self._set(rows[1], user or "(from ssh config)")
+        self._set(rows[2], kind)
+        if config.get('type') == 'dynamic':
+            forward = f"localhost:{port} (SOCKS)"
+        elif config.get('type') == 'remote':
+            forward = f"server:{config.get('remote_port')} \u2192 {config.get('remote_host')}:{config.get('local_port')}"
+        else:
+            forward = f"localhost:{port} \u2192 {config.get('remote_host')}:{config.get('remote_port')}"
+        self._set(rows[3], forward)
+        return True
 
 
 class SettingsDialog(Gtk.Dialog):
@@ -3097,16 +3343,18 @@ class EasySSHTunnelApp(Gtk.Window):
         buttons = [
             ("Add", "list-add-symbolic", "toolbar-button-neutral", self.on_add_tunnel, None),
             ("Edit", "document-edit-symbolic", "toolbar-button-neutral", self.on_edit_tunnel, None),
-            ("Remove", "user-trash-symbolic", "toolbar-button-danger", self.on_remove_tunnel, None),
             ("Duplicate", "edit-copy-symbolic", "toolbar-button-neutral", self.on_duplicate_tunnel,
              "Copy the selected tunnel into a new one"),
+            ("Remove", "user-trash-symbolic", "toolbar-button-danger", self.on_remove_tunnel, None),
             # shown in place of Edit, Duplicate and Remove while an outside tunnel is selected
             ("Add to list", "list-add-symbolic", "toolbar-button-neutral", self.on_keep_external,
              "Save this tunnel, opened outside the app, as a permanent entry"),
-            ("Close and remove", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
-             "Close this tunnel and take it out of the list"),
             ("Acknowledge", "object-select-symbolic", "toolbar-button-warning", self.on_acknowledge_external,
              "Mark it as seen: it no longer counts in the tray badge while this ssh process runs"),
+            ("Edit look", "applications-graphics-symbolic", "toolbar-button-neutral", self.on_edit_look,
+             "Change the name and color; the connection itself stays as the ssh process opened it"),
+            ("Close and remove", "window-close-symbolic", "toolbar-button-danger", self.on_close_external,
+             "Close this tunnel and take it out of the list"),
             None,
             ("Start all", "media-skip-forward-symbolic", "toolbar-button-success", self.on_start_all,
              "Start every tunnel that is not open yet"),
@@ -3143,14 +3391,15 @@ class EasySSHTunnelApp(Gtk.Window):
 
         # Edit, Duplicate and Remove swap with the outside tunnel buttons: each pair keeps one width,
         # so the buttons to their right do not move. show_all() must not show the hidden half.
-        for saved, outside in self.SWAPPED_BUTTONS:
+        for saved, outsides in self.SWAPPED_BUTTONS:
             group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
-            for name in (saved, outside):
+            for name in (saved,) + outsides:
                 button = self.toolbar_buttons[name]
                 group.add_widget(button)
                 button.show_all()
                 button.set_no_show_all(True)
-            self.toolbar_buttons[outside].hide()
+            for name in outsides:
+                self.toolbar_buttons[name].hide()
 
         # (port, pid) of outside ssh tunnels the user acknowledged or kept, while they are open
         self.acknowledged = {(str(port), int(pid))
@@ -3223,6 +3472,18 @@ class EasySSHTunnelApp(Gtk.Window):
         column.set_resizable(True)
         self.tunnel_view.append_column(column)
         self.tunnel_view.set_tooltip_column(6)
+
+        # Info icon at the end of the selected or hovered row: opens the tunnel's usage
+        self._hover = (None, False)  # (row path string, pointer over the icon)
+        renderer = Gtk.CellRendererPixbuf()
+        renderer.set_padding(8, 0)
+        self.info_column = Gtk.TreeViewColumn("", renderer)
+        self.info_column.set_cell_data_func(renderer, self._info_cell)
+        self.tunnel_view.append_column(self.info_column)
+        self.tunnel_view.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.tunnel_view.connect("motion-notify-event", self._on_list_motion)
+        self.tunnel_view.connect("leave-notify-event", lambda *_: self._set_hover(None, False))
+        self._info_windows = {}
 
         scrolled.add(self.tunnel_view)
         vbox.pack_start(scrolled, True, True, 0)
@@ -3639,6 +3900,32 @@ class EasySSHTunnelApp(Gtk.Window):
             self.tunnel_view.get_selection().select_path(path)
             self.on_edit_tunnel(None)
 
+    def _info_cell(self, _column, cell, model, treeiter, _data):
+        path = model.get_path(treeiter)
+        hover_path, on_icon = self._hover
+        selected = self.tunnel_view.get_selection().path_is_selected(path)
+        hovered = hover_path == path.to_string()
+        cell.set_property('pixbuf', info_icon_pixbuf(bright=hovered and on_icon) if selected or hovered else None)
+
+    def _set_hover(self, path, on_icon):
+        if (path, on_icon) != self._hover:
+            self._hover = (path, on_icon)
+            self.tunnel_view.queue_draw()
+        return False
+
+    def _on_list_motion(self, view, event):
+        hit = view.get_path_at_pos(int(event.x), int(event.y))
+        return self._set_hover(hit[0].to_string() if hit else None, bool(hit) and hit[1] is self.info_column)
+
+    def show_info(self, config):
+        """The usage window of a tunnel; one per tunnel"""
+        window = self._info_windows.get(config.get('id'))
+        if window is None:
+            window = TunnelInfoWindow(self, config)
+            self._info_windows[config.get('id')] = window
+            window.connect("destroy", lambda *_: self._info_windows.pop(config.get('id'), None))
+        window.present()
+
     def on_list_button_press(self, view, event):
         """A click on the row that is already selected opens Edit; only the switch toggles"""
         if event.button != 1:
@@ -3653,6 +3940,10 @@ class EasySSHTunnelApp(Gtk.Window):
             return True
         if hit[1] is self.switch_column:
             return False
+        if hit[1] is self.info_column:
+            view.get_selection().select_path(hit[0])
+            self.show_info(self.tunnel_store[hit[0]][7])
+            return True
         selected = self._selected_config()
         clicked = self.tunnel_store[hit[0]][7]
         if selected is not None and selected.get('id') == clicked.get('id'):
@@ -3710,7 +4001,7 @@ class EasySSHTunnelApp(Gtk.Window):
             self.show_error("Please select a tunnel to edit")
             return
         if config.get('external'):
-            self.show_message(f"'{config.get('name')}' was opened outside the app: Add to list saves it as a tunnel you can edit")
+            self.on_edit_look(None)
             return
 
         dialog = TunnelDialog(self, config, self.color_memory)
@@ -3949,6 +4240,21 @@ class EasySSHTunnelApp(Gtk.Window):
         if self.app_indicator:
             self.app_indicator.update_menu_status()
 
+    def on_edit_look(self, widget):
+        """Name and color of the selected outside tunnel; its connection stays as it is"""
+        config = self._selected_config()
+        if not config or not config.get('external'):
+            return
+        dialog = TunnelDialog(self, config, self.color_memory, look_only=True)
+        if dialog.run_until_valid() == Gtk.ResponseType.OK:
+            data = dialog.get_data()
+            self.color_memory.remember(data['color'], dialog.tint_row)
+            config['name'], config['color'] = data['name'], data['color']
+            self._set_session_tunnels(list(self.external_configs))
+            self.window_select(config['id'])
+            self.show_message(f"Updated the look of '{config['name']}'")
+        dialog.destroy()
+
     def on_keep_external(self, widget):
         """Save the selected outside tunnel as a permanent entry"""
         config = self._selected_config()
@@ -3975,19 +4281,22 @@ class EasySSHTunnelApp(Gtk.Window):
 
     # Toolbar buttons that act on the selected tunnel
     SELECTION_BUTTONS = ("Edit", "Duplicate", "Remove", "Start", "Stop", "Terminal", "Mount")
-    # (saved tunnel button, outside tunnel button in its place)
-    SWAPPED_BUTTONS = (("Edit", "Add to list"), ("Remove", "Close and remove"), ("Duplicate", "Acknowledge"))
+    # (saved tunnel button, the outside tunnel buttons that can take its place)
+    SWAPPED_BUTTONS = (("Edit", ("Add to list",)), ("Duplicate", ("Acknowledge", "Edit look")),
+                       ("Remove", ("Close and remove",)))
 
     def on_selection_changed(self, selection=None):
         selected = self._selected_config()
         external = bool(selected and selected.get('external'))
         for name in self.SELECTION_BUTTONS:
             self.toolbar_buttons[name].set_sensitive(selected is not None)
-        for saved, outside in self.SWAPPED_BUTTONS:
+        # an outside tunnel: Acknowledge while it is new, then Edit look in that place
+        new = external and self._new_external_key(selected) is not None
+        shown = {"Add to list", "Close and remove", "Acknowledge" if new else "Edit look"} if external else set()
+        for saved, outsides in self.SWAPPED_BUTTONS:
             self.toolbar_buttons[saved].set_visible(not external)
-            self.toolbar_buttons[outside].set_visible(external)
-        if external:
-            self.toolbar_buttons["Acknowledge"].set_sensitive(self._new_external_key(selected) is not None)
+            for name in outsides:
+                self.toolbar_buttons[name].set_visible(name in shown)
 
 
     # Choices in the dialog for Terminal on a tunnel that is not open
