@@ -3589,6 +3589,12 @@ class EasySSHTunnelApp(Gtk.Window):
         self.toolbar_scroll = toolbar_scroll
         toolbar_scroll.add(toolbar)
         toolbar_scroll.connect("size-allocate", self._on_toolbar_space)
+        # no edge line when it does scroll
+        toolbar_scroll.get_style_context().add_class("toolbar-scroll")
+        # button widths change with the font: measure again when the DPI or font changes
+        gtk_settings = Gtk.Settings.get_default()
+        for prop in ("notify::gtk-xft-dpi", "notify::gtk-font-name"):
+            gtk_settings.connect(prop, lambda *_: self._remeasure_toolbar())
         vbox.pack_start(toolbar_scroll, False, False, 0)
 
         # Edit, Duplicate and Remove swap with the outside tunnel buttons; show_all() must not show
@@ -3871,7 +3877,7 @@ class EasySSHTunnelApp(Gtk.Window):
             background-image: none;
             text-shadow: none;
             box-shadow: none;
-            margin-right: 6px;
+            margin-right: 0;
         }
 
         toolbar.manage-tunnel-toolbar toolbutton button image,
@@ -3885,7 +3891,9 @@ class EasySSHTunnelApp(Gtk.Window):
         }
 
         toolbar.manage-tunnel-toolbar separator {
-            min-width: 8px;
+            min-width: 0;
+            margin: 0;
+            padding: 0;
             border: none;
             background: transparent;
         }
@@ -3937,6 +3945,15 @@ class EasySSHTunnelApp(Gtk.Window):
         toolbar.manage-tunnel-toolbar toolbutton button:active {
             background-image: none;
             box-shadow: inset 0 1px 2px alpha(black, 0.24);
+        }
+
+        scrolledwindow.toolbar-scroll undershoot.left,
+        scrolledwindow.toolbar-scroll undershoot.right,
+        scrolledwindow.toolbar-scroll overshoot.left,
+        scrolledwindow.toolbar-scroll overshoot.right {
+            background: none;
+            border: none;
+            box-shadow: none;
         }
 
         toolbar.manage-tunnel-toolbar toolbutton:last-child button {
@@ -4005,14 +4022,20 @@ class EasySSHTunnelApp(Gtk.Window):
             for name, item in self.toolbar_buttons.items():
                 shown = item.get_visible()
                 item.set_size_request(-1, -1)
+                item.get_child().set_margin_end(0)  # the gap after a button is set in _layout_toolbar
                 item.set_visible(True)  # a hidden widget measures 0
                 widths[name] = item.get_preferred_width()[1]
                 item.set_visible(shown)
             naturals['icons' if icons else 'labels'] = widths
         self._toolbar_style(self._toolbar_icons)
-        self._toolbar_separators = sum(item.get_preferred_width()[1] for item in self.toolbar.get_children()
-                                       if isinstance(item, Gtk.SeparatorToolItem))
+        self._toolbar_separator_items = [item for item in self.toolbar.get_children()
+                                         if isinstance(item, Gtk.SeparatorToolItem)]
         self._toolbar_naturals = naturals
+
+    def _remeasure_toolbar(self):
+        self._toolbar_naturals = None
+        if self._toolbar_space is not None:
+            GLib.idle_add(lambda: self._layout_toolbar() or False)
 
     def _on_toolbar_space(self, scroll, allocation):
         if allocation.width != self._toolbar_space:
@@ -4031,8 +4054,8 @@ class EasySSHTunnelApp(Gtk.Window):
             # first time on screen: as wide as the full-size toolbar, if the screen allows
             self._toolbar_sized_window = True
             sizes = self._toolbar_sizes(False)
-            full = sum(sizes[n][1] for n in visible) + self._toolbar_separators \
-                + 2 * self.get_border_width() + 4
+            full = sum(sizes[n][1] for n in visible) + max(0, len(visible) - 1) * self.BUTTON_GAP[1] \
+                + len(self._toolbar_separator_items) * self.GROUP_GAP[1] + 2 * self.get_border_width() + 4
             monitor = self.get_display().get_monitor_at_window(self.get_window()) \
                 if self.get_window() is not None else None
             limit = monitor.get_workarea().width - 40 if monitor is not None else full
@@ -4040,15 +4063,22 @@ class EasySSHTunnelApp(Gtk.Window):
                 self.resize(min(full, limit), self.get_size()[1])
                 return
         width = self._toolbar_space - 2  # a little slack for rounding
+        gaps, seps = max(0, len(visible) - 1), len(self._toolbar_separator_items)
+        gap_room = gaps * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]) + seps * (self.GROUP_GAP[1] - self.GROUP_GAP[0])
         for icons in (False, True):
             sizes = self._toolbar_sizes(icons)
-            low = sum(sizes[n][0] for n in visible) + self._toolbar_separators
+            low = sum(sizes[n][0] for n in visible) + gaps * self.BUTTON_GAP[0] + seps * self.GROUP_GAP[0]
             if width >= low:
                 break
-        # Every button gives up the same number of pixels, but none below its own minimum; so
-        # buttons with more spare room keep shrinking after the others reached theirs
+        excess = sum(sizes[n][1] for n in visible) + gaps * self.BUTTON_GAP[1] + seps * self.GROUP_GAP[1] - width
+        # 1. the gaps between buttons and between groups shrink together, linearly
+        share = min(1.0, max(0.0, excess / gap_room)) if gap_room else 1.0
+        gap = self.BUTTON_GAP[1] - math.ceil(share * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]))
+        group_gap = self.GROUP_GAP[1] - math.ceil(share * (self.GROUP_GAP[1] - self.GROUP_GAP[0]))
+        excess -= gaps * (self.BUTTON_GAP[1] - gap) + seps * (self.GROUP_GAP[1] - group_gap)
+        # 2. then every button gives up the same number of pixels, but none below its own
+        # minimum; so buttons with more spare room keep shrinking after the others reached theirs
         spare = {n: sizes[n][1] - sizes[n][0] for n in visible}
-        excess = sum(sizes[n][1] for n in visible) + self._toolbar_separators - width
         cut = 0
         if excess > 0:
             left, ranges = excess, sorted(spare.values())
@@ -4061,10 +4091,31 @@ class EasySSHTunnelApp(Gtk.Window):
                 cut = room
         if icons != self._toolbar_icons:
             self._set_toolbar_icons(icons)
+        for item in self._toolbar_separator_items:
+            if item.get_size_request()[0] != group_gap:
+                item.set_size_request(group_gap, -1)
         for name, item in self.toolbar_buttons.items():
-            want = sizes[name][1] - min(spare[name], cut) if name in visible else -1
+            last = visible and name == visible[-1]  # no gap after the last button, as before
+            margin = gap if name in visible and not last else 0
+            want = sizes[name][1] - min(spare[name], cut) + margin if name in visible else -1
+            if item.get_child().get_margin_end() != margin:
+                item.get_child().set_margin_end(margin)
             if item.get_size_request()[0] != want:
                 item.set_size_request(want, -1)
+        # Wider than computed: the measured widths are stale (font or scale changed without a
+        # signal); measure once more on the next layout
+        planned = sum(item.get_size_request()[0] for item in self.toolbar_buttons.values() if item.get_visible()) \
+            + seps * group_gap
+        if self.toolbar.get_preferred_width()[1] > planned + 4 and not getattr(self, '_toolbar_rechecked', False):
+            self._toolbar_rechecked = True
+            self._remeasure_toolbar()
+        else:
+            self._toolbar_rechecked = False
+
+    # Gaps (smallest, full size): after each button, and between groups (the separators); full
+    # size as at 863011e
+    BUTTON_GAP = (2, 6)
+    GROUP_GAP = (12, 21)
 
     # Full size as the toolbar was at 863011e: Edit as wide as Add to list, Duplicate as
     # Acknowledge and Edit look, Remove as Close and remove
