@@ -4137,7 +4137,7 @@ class EasySSHTunnelApp(Gtk.Window):
 
     # Gaps (smallest, full size): after each button, and between groups (the separators); full
     # size as at 863011e
-    BUTTON_GAP = (2, 6)
+    BUTTON_GAP = (4, 6)
     GROUP_GAP = (12, 21)
 
     # Full size as the toolbar was at 863011e: Edit as wide as Add to list, Duplicate as
