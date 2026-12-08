@@ -4073,6 +4073,12 @@ class EasySSHTunnelApp(Gtk.Window):
                 return
         width = self._toolbar_space - 2  # a little slack for rounding
         gaps, seps = max(0, len(visible) - 1), len(self._toolbar_separator_items)
+        # The window gets no narrower than the smallest icon-only toolbar
+        icon_sizes = self._toolbar_sizes(True)
+        narrowest = sum(icon_sizes[n][0] for n in visible) + gaps * self.BUTTON_GAP[0] \
+            + seps * self.GROUP_GAP[0] + 2
+        if self.toolbar_scroll.get_size_request()[0] != narrowest:
+            self.toolbar_scroll.set_size_request(narrowest, -1)
         gap_room = gaps * (self.BUTTON_GAP[1] - self.BUTTON_GAP[0]) + seps * (self.GROUP_GAP[1] - self.GROUP_GAP[0])
         for icons in (False, True):
             sizes = self._toolbar_sizes(icons)
