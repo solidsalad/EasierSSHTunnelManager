@@ -5673,10 +5673,23 @@ class SSHTunnelIndicator:
         self.menu.append(separator)
 
 
+        settings_item = Gtk.MenuItem(label="Manage Tunnels...")
+        settings_item.connect("activate", self.show_main_window)
+        settings_item.show()
+        self.menu.append(settings_item)
+
+        # One item for both: Stop all while any tunnel of this app runs, else Start all
+        self.all_item = None
+        if self.tunnels_config:
+            self.all_item = Gtk.MenuItem(label=self._all_label())
+            self.all_item.connect("activate", self.toggle_all)
+            self.all_item.show()
+            self.menu.append(self.all_item)
+
         # The tray reports a click on a row without the mouse button, so a right click on a tunnel
         # cannot open its terminal: every button toggles. The ssh sessions get their own submenu.
         if tunnels:
-            terminal_item = Gtk.MenuItem(label="Open terminal")
+            terminal_item = Gtk.MenuItem(label="Open terminal for")
             terminal_menu = Gtk.Menu()
             for config in tunnels:
                 entry = Gtk.ImageMenuItem(label=config.get('name', 'Unknown'))
@@ -5688,19 +5701,6 @@ class SSHTunnelIndicator:
             terminal_item.set_submenu(terminal_menu)
             terminal_item.show()
             self.menu.append(terminal_item)
-
-        # One item for both: Stop all while any tunnel of this app runs, else Start all
-        self.all_item = None
-        if self.tunnels_config:
-            self.all_item = Gtk.MenuItem(label=self._all_label())
-            self.all_item.connect("activate", self.toggle_all)
-            self.all_item.show()
-            self.menu.append(self.all_item)
-
-        settings_item = Gtk.MenuItem(label="Manage Tunnels...")
-        settings_item.connect("activate", self.show_main_window)
-        settings_item.show()
-        self.menu.append(settings_item)
 
         quit_item = Gtk.MenuItem(label="Quit")
         quit_item.connect("activate", self.quit_app)

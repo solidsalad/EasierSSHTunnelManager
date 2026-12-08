@@ -74,7 +74,7 @@
   - Icon appears in the top bar (system tray)
   - Left-click: Quick menu showing all tunnels with status indicators
   - Click on tunnel name to toggle it on/off
-  - "Open terminal" submenu: an ssh session to a tunnel's host in the default terminal
+  - "Open terminal for" submenu: an ssh session to a tunnel's host in the default terminal
   - Each tunnel shows its status (🟢 running, 🟡 connecting, 🔴 stopped, 🟠 external, ⚪ offline) and local port
   - One item to start all tunnels, or stop all when any runs
   - A desktop notification when a tunnel stops unexpectedly
@@ -205,7 +205,7 @@ The application will start minimized to the system tray. Look for the network ic
    - 🔴 = stopped, the tunnel was switched on but the connection went down
    - ⚪ = offline, the tunnel is switched off
 3. **Click on a tunnel name** to toggle it on/off. Left and right click do the same: the tray reports a click without the mouse button.
-4. **Open "Open terminal"** and click a tunnel to run `ssh [user@]host` in the default terminal. The tunnel stays as it is.
+4. **Open "Open terminal for"** and click a tunnel to run `ssh [user@]host` in the default terminal. The tunnel stays as it is.
 5. **Click "Start all"** to start every tunnel; while any runs it reads **"Stop all"**
 6. **Click "Manage Tunnels..."** to open the full configuration window
 7. **Click "Quit"** to exit the application
