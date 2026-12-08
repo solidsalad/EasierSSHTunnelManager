@@ -265,15 +265,18 @@ class ColorMemory:
             if middle not in self.mine:
                 self.mine.append(middle)
 
-    # True while the picker is open: Your colors are saved only on its Select
-    held = False
+    # Your colors as last saved, while the picker is open: they are saved only on its Select;
+    # Recent is saved right away
+    held_mine = None
+
+    def hold(self):
+        self.held_mine = list(self.mine)
 
     def _save(self):
-        if self.held:
-            return
+        mine = self.mine if self.held_mine is None else self.held_mine
         try:
             with open(self.path, 'w') as f:
-                json.dump({'recent': self.recent, 'mine': self.mine, 'rows': self.rows}, f, indent=2)
+                json.dump({'recent': self.recent, 'mine': mine, 'rows': self.rows}, f, indent=2)
         except OSError as e:
             print(f"Error saving colors: {e}")
 
@@ -303,14 +306,15 @@ class ColorMemory:
         self.mine = list(mine)
 
     def add_recent(self, color):
-        """A color made but not saved goes to Recent, so it is not lost"""
+        """A color picked in the editor goes to Recent right away (saved), so it is not lost"""
         color = normalize_hex(color)
         if color:
             self.recent = ([color] + [c for c in self.recent if c != color])[:self.MAX_RECENT]
+            self._save()
 
     def release(self):
-        """The picker closed: save what it left"""
-        self.held = False
+        """The picker closed: save Your colors as it left them"""
+        self.held_mine = None
         self._save()
 
     def remove_mine(self, color):
@@ -2480,10 +2484,9 @@ class ColorPickerDialog(Gtk.Dialog):
         self.add_button("Cancel", Gtk.ResponseType.CANCEL)
         self.memory = memory
         # Your colors change for real only on Select (the big one; the editor's Select only
-        # shows the color here): nothing is saved while the picker is open, Cancel puts them back
-        memory.held = True
+        # shows the color here and adds it to Recent): Cancel puts them back
+        memory.hold()
         self._mine_before = list(memory.mine)
-        self._unsaved = []  # colors made in the editor since the picker opened
         self.color = normalize_hex(color) or BASE_COLORS[0]
         self.row = list(row) if row and self.color in row else memory.row_for(self.color)
         self.swatches = []
@@ -2692,7 +2695,7 @@ class ColorPickerDialog(Gtk.Dialog):
         picked = None
         if run_popup(chooser, self) == Gtk.ResponseType.OK:
             picked = as_hex(chooser.get_rgba())
-            self._unsaved.append(picked)
+            self.memory.add_recent(picked)
         else:
             self.row = before[1]
             self.choose(before[0], keep_row=True)
@@ -2700,12 +2703,10 @@ class ColorPickerDialog(Gtk.Dialog):
         return picked
 
     def finish(self, selected):
-        """Select: save Your colors as they are now. Otherwise: as before the picker opened,
-        and the colors made in the editor go to Recent"""
+        """Select: save Your colors as they are now. Otherwise: back as before the picker opened
+        (the colors picked in the editor stay in Recent)"""
         if not selected:
             self.memory.restore_mine(self._mine_before)
-            for color in self._unsaved:
-                self.memory.add_recent(color)
         self.memory.release()
 
     @classmethod
