@@ -287,7 +287,9 @@ To know which sites you open without a tunnel, the app reads the local history o
 
 ### Tunnels Opened Outside the App
 
-Every 5 seconds the app looks for local ports held by `ssh` processes it did not start. A tunnel in the list whose port is held this way shows as **External**. One on a port that no saved tunnel uses is added to the list and the tray menu, and stays there until you log out or restart the PC (it is kept in `$XDG_RUNTIME_DIR`, so restarting the app keeps it). Once its ssh process has stopped, its switch starts the same tunnel from the app. Its ON switch is orange, like every tunnel held by an ssh process outside the app.
+Every 5 seconds the app looks for local ports held by `ssh` processes it did not start. A tunnel in the list whose port is held this way shows as **External**. One on a port that no saved tunnel uses is added to the list and the tray menu. Once its ssh process has stopped, it stays listed as off, and its switch starts the same tunnel from the app. The next start of the app drops the ones that are off by then; open ones and ones the app runs stay until you log out or restart the PC (they are kept in `$XDG_RUNTIME_DIR`). Its ON switch is orange, like every tunnel held by an ssh process outside the app.
+
+The user and SSH port are the ones the ssh process connects with: from its own arguments, else from your ssh config (`ssh -G`, which reads the config without connecting). Its message names the program that started it and that program's folder, e.g. `opened outside the app by python -m ipykernel_launcher in ~/notebooks (ssh pid 4242)`.
 
 Until you acknowledge it, such a tunnel counts in the tray badge and its message starts with **New**. While one is selected, three buttons take the place of Edit, Duplicate and Remove:
 

@@ -399,6 +399,15 @@ def parse_ssh_argv(argv):
     return result
 
 
+def start_tunnel_ids(argv):
+    """Tunnel ids of --start-tunnels id,id (a restart switches these on again)"""
+    if '--start-tunnels' in argv:
+        index = argv.index('--start-tunnels')
+        if index + 1 < len(argv):
+            return [i for i in argv[index + 1].split(',') if i]
+    return []
+
+
 def spec_local_port(spec):
     """Local port of a -D/-L spec like '1080', 'localhost:1080' or '8080:host:80'"""
     parts = spec.split(':')
@@ -430,6 +439,11 @@ class PortScanner:
         self._cache = {}
         self._stamp = 0.0
         self._probed = {}  # (port, pid) -> answers SOCKS; probed once, not on every scan
+        self._ssh_config = {}  # pid -> {'user', 'port'} from ssh -G, once per process
+        self._openers = {}  # pid -> description of the process that started it
+        # (port, pid) of outside tunnels this app closed: skipped while the process is still on its
+        # way out, so a scan right after closing does not list it again
+        self.stopped = set()
 
     def is_socks(self, port, pid):
         """socks_probe once per listening process: a probe is a connection into the tunnel"""
@@ -461,6 +475,11 @@ class PortScanner:
         # forget probes of processes that stopped listening
         for key in [k for k in self._probed if found.get(k[0], {}).get('pid') != k[1]]:
             del self._probed[key]
+        self.stopped = {k for k in self.stopped if found.get(k[0], {}).get('pid') == k[1]}
+        pids = {info['pid'] for info in found.values()}
+        for cache in (self._ssh_config, self._openers):
+            for pid in [p for p in cache if p not in pids]:
+                del cache[pid]
         return found
 
     @staticmethod
@@ -471,11 +490,54 @@ class PortScanner:
         except OSError:
             return []
 
+    def ssh_config(self, pid, argv):
+        """User and port the ssh process connects with, as its options and ~/.ssh/config set them
+        (ssh -G only reads the configuration, it does not connect); once per process"""
+        if pid not in self._ssh_config:
+            values = {}
+            try:
+                out = subprocess.run(['ssh', '-G'] + argv[1:], capture_output=True, text=True,
+                                     timeout=3, stdin=subprocess.DEVNULL).stdout
+                for line in out.splitlines():
+                    key, _, value = line.partition(' ')
+                    if key in ('user', 'port'):
+                        values[key] = value.strip()
+            except (OSError, subprocess.SubprocessError):
+                pass
+            self._ssh_config[pid] = values
+        return self._ssh_config[pid]
+
+    def opener(self, pid):
+        """The program that started a process and its folder, like
+        'python -m ipykernel_launcher in ~/notebooks', or '' when unknown"""
+        if pid not in self._openers:
+            text = ''
+            try:
+                with open(f'/proc/{pid}/stat') as f:
+                    ppid = int(f.read().rsplit(')', 1)[1].split()[1])
+                argv = self.cmdline(ppid)
+                if argv and ppid > 1:
+                    text = os.path.basename(argv[0])
+                    if '-m' in argv[1:-1]:
+                        text += f" -m {argv[argv.index('-m', 1) + 1]}"
+                    try:
+                        cwd = os.readlink(f'/proc/{ppid}/cwd')
+                        home = str(Path.home())
+                        if cwd.startswith(home + os.sep):
+                            cwd = '~' + cwd[len(home):]
+                        text += f" in {cwd}"
+                    except OSError:
+                        pass
+            except (OSError, ValueError, IndexError):
+                pass
+            self._openers[pid] = text
+        return self._openers[pid]
+
     def external_tunnels(self, own_pids):
         """Describe ssh-owned listening ports not started by this app"""
         tunnels = []
         for port, info in sorted(self.listeners().items(), key=lambda kv: int(kv[0])):
-            if info['proc'] != 'ssh' or info['pid'] in own_pids:
+            if info['proc'] != 'ssh' or info['pid'] in own_pids or (port, info['pid']) in self.stopped:
                 continue
             argv = self.cmdline(info['pid'])
             entry = {'port': port, 'pid': info['pid'], 'command': ' '.join(argv),
@@ -490,6 +552,12 @@ class PortScanner:
             else:
                 parsed = parse_ssh_argv(argv)
                 entry.update(user=parsed['user'], host=parsed['host'], ssh_port=parsed['port'])
+                if parsed['host'] and not (parsed['user'] and parsed['port']):
+                    # user and port from the ssh config, as the process got them
+                    config = self.ssh_config(info['pid'], argv)
+                    entry['user'] = entry['user'] or config.get('user', '')
+                    if not entry['ssh_port'] and config.get('port', '22') != '22':
+                        entry['ssh_port'] = config['port']
                 for spec in parsed['D']:
                     if spec_local_port(spec) == port:
                         entry['type'] = 'dynamic'
@@ -664,7 +732,10 @@ class SSHTunnelManager:
                 return "Running", COLOR_GREEN, message
             return "Connecting", COLOR_YELLOW, message
         if owner and owner['proc'] == 'ssh':
-            return "External", COLOR_ORANGE, message or f"opened outside the app (ssh pid {owner['pid']})"
+            if not message:
+                opener = self.scanner.opener(owner['pid'])
+                message = f"opened outside the app{' by ' + opener if opener else ''} (ssh pid {owner['pid']})"
+            return "External", COLOR_ORANGE, message
         if owner and not message:
             who = f"{owner['proc']} (pid {owner['pid']})" if owner['pid'] else "another user"
             message = f"port {port} in use by {who}"
@@ -689,11 +760,13 @@ class SSHTunnelManager:
                 self.scanner._stamp = 0.0
                 if result.returncode != 0:
                     return False, result.stderr.strip() or "ssh -O cancel failed"
+                self.scanner.stopped.add((port, entry['pid']))
                 return True, f"Closed port {port} on the shared ssh connection"
             try:
                 os.kill(entry['pid'], signal.SIGTERM)
             except OSError as e:
                 return False, str(e)
+            self.scanner.stopped.add((port, entry['pid']))
             self.scanner._stamp = 0.0
             return True, f"Stopped ssh pid {entry['pid']}"
         return False, f"No external ssh process found on port {port}"
@@ -3613,7 +3686,14 @@ class EasySSHTunnelApp(Gtk.Window):
         # Tunnels seen opened outside the app on a port no saved tunnel uses: listed until the
         # login session ends, so the switch can start them from the app once their ssh closed
         self.session_tunnels = SessionTunnels()
-        self.external_configs = self.session_tunnels.load()
+        # an outside tunnel that is off by now is gone from the list: kept are the open ones and
+        # the ones a restart switches on again
+        open_ports = {e['port'] for e in self.tunnel_manager.scanner.external_tunnels(set())}
+        restarted = set(start_tunnel_ids(sys.argv))
+        loaded = self.session_tunnels.load()
+        self.external_configs = [c for c in loaded if tunnel_port(c) in open_ports or c.get('id') in restarted]
+        if len(self.external_configs) != len(loaded):
+            self.session_tunnels.save(self.external_configs)
         self.new_external = []  # PortScanner entries nobody acknowledged
         self.outside_count = 0
 
@@ -6520,11 +6600,7 @@ def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Allow Ctrl+C to quit
 
     # --start-tunnels id,id: switch these tunnels on at startup (used for restarts)
-    start_ids = []
-    if '--start-tunnels' in sys.argv:
-        index = sys.argv.index('--start-tunnels')
-        if index + 1 < len(sys.argv):
-            start_ids = [i for i in sys.argv[index + 1].split(',') if i]
+    start_ids = start_tunnel_ids(sys.argv)
 
     def restart_on_signal(app_window):
         # kill -USR1 <pid>: restart with the installed version, the running tunnels switched on again
